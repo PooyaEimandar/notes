@@ -9,6 +9,8 @@ summary: I built a private AI runtime for my phone and computer.
 
 [PR3](https://github.com/PooyaEimandar/pr3) is a privacy-first personal AI runtime, inspired by [OpenJarvis](https://github.com/open-jarvis/OpenJarvis)’s modular architecture, I developed PR3 independently in Rust, with privacy and security at its core. PR3 stands for Portable Private Personal Intelligence. The P comes from my name, and the three Rs represent the names of my wife, my son, and our dog. PR3 runs a local model, keeps memory on the user's own devices, and lets an agent act only through a deterministic trusted path. 
 
+![PR3 demo](https://raw.githubusercontent.com/PooyaEimandar/PR3/main/pr3.gif)
+
 The first working version had a small Rust core, a Tauri app and a local Qwen model running through llama.cpp. The model could ask to use a tool. The core checked the request, and the host did the work. That division became visible in the chat window when I added web research. I can turn Web on for a question or restrict it to a particular site. With Web enabled, the search provider gets the topic I submitted. Keywords the model comes up with to search my local documents stay on my device.
 
 Many weeks ago I started a second version in C17 with SDL3, to see what a heap-free design could do on phones, computers and microcontrollers alike. So far it has a base library, canonical JSON and the agent core. This note is about measuring the two against each other, and what moved the numbers.
