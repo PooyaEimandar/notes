@@ -223,23 +223,30 @@ def parse_front_matter(text: str, source: str) -> tuple[dict[str, object], str]:
         raise BuildError(f"{source}: the front matter block is not closed with '---'") from None
 
     meta: dict[str, object] = {}
+    # A 'key:' line with nothing after it is empty, unless '- item' lines
+    # follow it, which make it a list.
+    list_key: str | None = None
     current_list: list[str] | None = None
     for number, line in enumerate(lines[1:end], start=2):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         item = re.match(r"^\s+-\s+(.*)$", line)
-        if item and current_list is not None:
+        if item and list_key is not None:
+            if current_list is None:
+                current_list = []
+                meta[list_key] = current_list
             current_list.append(str(parse_scalar(item.group(1))))
             continue
         pair = re.match(r"^([A-Za-z_][\w-]*):\s*(.*)$", line)
         if not pair:
             raise BuildError(f"{source}:{number}: cannot read this front matter line: {line!r}")
         key, raw = pair.group(1).lower(), pair.group(2)
+        current_list = None
         if raw.strip() == "":
-            current_list = []
-            meta[key] = current_list
+            list_key = key
+            meta[key] = ""
         else:
-            current_list = None
+            list_key = None
             meta[key] = parse_scalar(raw)
     return meta, "\n".join(lines[end + 1:])
 
@@ -290,6 +297,9 @@ def make_markdown():
             # A link to another note's Markdown file. It is resolved to that
             # note's address once every note is known.
             target, _, fragment = href.partition("#")
+            # markdown-it has already percent-encoded the address, so a file
+            # named in Persian or with a space has to be decoded to be found.
+            target = urllib.parse.unquote(target)
             resolved = normalise_path((Path(env["source"]).parent / target).as_posix())
             token.attrSet("href", f"note://{note_key(resolved)}" + (f"#{fragment}" if fragment else ""))
         return RendererHTML.renderToken(self, tokens, idx, options, env)

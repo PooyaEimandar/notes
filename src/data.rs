@@ -87,13 +87,29 @@ impl SceneData {
         if version != VERSION {
             return Err(format!("scene file version {version} is not supported"));
         }
-        let note_count = reader.u32()? as usize;
-        let link_count = reader.u32()? as usize;
-        let tag_count = reader.u32()? as usize;
+        let note_count = reader.u32()?;
+        let link_count = reader.u32()?;
+        let tag_count = reader.u32()?;
 
         let centroid = reader.vec3()?;
         let radius = reader.f32()?;
         let floor = reader.f32()?;
+        if !centroid.is_finite() || !radius.is_finite() || !floor.is_finite() {
+            return Err("the scene file's bounds are not finite numbers".to_owned());
+        }
+
+        // The counts decide how much is allocated, so check that the file
+        // holds that many records before trusting them: a damaged header
+        // could otherwise ask for gigabytes, which aborts the module.
+        let needed = 4 // default colour
+            + u64::from(tag_count) * 4
+            + u64::from(note_count) * (12 + 4)
+            + u64::from(link_count) * 12;
+        if needed > (bytes.len() - reader.at) as u64 {
+            return Err("the scene file is shorter than its header says".to_owned());
+        }
+        let (note_count, link_count, tag_count) =
+            (note_count as usize, link_count as usize, tag_count as usize);
 
         let default_color = reader.color()?;
         let mut palette = Vec::with_capacity(tag_count);
@@ -198,6 +214,26 @@ mod tests {
     fn rejects_a_truncated_file() {
         let bytes = sample();
         assert!(SceneData::parse(&bytes[..bytes.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn rejects_counts_the_file_cannot_hold() {
+        // notes, links and tags in turn.
+        for at in [8, 12, 16] {
+            let mut bytes = sample();
+            bytes[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+            assert!(SceneData::parse(&bytes).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_bounds_that_are_not_finite() {
+        // centroid x, then radius.
+        for at in [20, 32] {
+            let mut bytes = sample();
+            bytes[at..at + 4].copy_from_slice(&f32::INFINITY.to_le_bytes());
+            assert!(SceneData::parse(&bytes).is_err());
+        }
     }
 
     #[test]

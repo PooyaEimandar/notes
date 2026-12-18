@@ -10,9 +10,10 @@ permissions:
   pages: write
   id-token: write
 
+# A newer push waits for a deploy in flight instead of cancelling it partway.
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:

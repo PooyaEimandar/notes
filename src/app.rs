@@ -165,8 +165,23 @@ impl Notes {
         )
     }
 
+    /// Surface pixels per CSS pixel. The surface is never sized below one
+    /// pixel per CSS pixel, even when the page is zoomed out.
     fn ratio(context: &RenderContext) -> f32 {
         (context.window.scale_factor() as f32).max(1.0)
+    }
+
+    /// A pointer position, which winit gives in the page's own device pixels,
+    /// in surface pixels. The two differ when zooming out takes the device
+    /// pixel ratio below one.
+    fn surface_point(context: &RenderContext, x: f64, y: f64) -> Vec2 {
+        let device = context.window.scale_factor() as f32;
+        let scale = if device > 0.0 {
+            Self::ratio(context) / device
+        } else {
+            1.0
+        };
+        Vec2::new(x as f32, y as f32) * scale
     }
 
     fn reach(&self) -> f32 {
@@ -206,6 +221,7 @@ impl Notes {
             Ok(scene) => self.scene = scene,
             Err(error) => {
                 bridge::report(&format!("The scene could not be read: {error}"));
+                bridge::emit("notes:failed", 0.0);
                 return;
             }
         }
@@ -356,7 +372,7 @@ impl Notes {
         }
     }
 
-    /// The lit note under a point given in physical pixels.
+    /// The lit note under a point given in surface pixels.
     fn pick(&self, context: &RenderContext, point: Vec2) -> Option<u32> {
         let view = self.view(context);
         let smallest = 12.0 * Self::ratio(context);
@@ -519,7 +535,7 @@ impl Example for Notes {
         let ratio = Self::ratio(context);
         match event {
             WindowEvent::CursorMoved { position, .. } => {
-                let point = Vec2::new(position.x as f32, position.y as f32);
+                let point = Self::surface_point(context, position.x, position.y);
                 if self.pointer.pressed {
                     if let Some(last) = self.pointer.cursor {
                         let moved = point - last;
@@ -575,7 +591,7 @@ impl Example for Notes {
                 self.orbit.zoom((-amount).exp());
             }
             WindowEvent::Touch(touch) => {
-                let point = Vec2::new(touch.location.x as f32, touch.location.y as f32);
+                let point = Self::surface_point(context, touch.location.x, touch.location.y);
                 match touch.phase {
                     TouchPhase::Started => {
                         if self.pointer.touches.is_empty() {

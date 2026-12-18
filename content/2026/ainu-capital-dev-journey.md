@@ -78,15 +78,12 @@ The release profile aborts on panic, so in Wasm a panic takes the whole instance
 Serverless's Rust Workers handle sign-in, sessions, market data and signed-transaction submission. I get scaling without managing servers, but requests still have resource limits. Database stores persistent records, and separate objects storage live forecasts.
 
 <blockquote class="twitter-tweet"><p lang="en" dir="ltr">Those who win stay ahead of the market.
-Introducing ainu Capital:
-
+Introducing ainu Capital:<br>
 💰 A self-custodial wallet.
 📊 Monitor market forecasts.
-💡 See the signals. Own your decisions.
-
+💡 See the signals. Own your decisions.<br>
 👇:
-https://t.co/eEIRpTk3MW
-
+https://t.co/eEIRpTk3MW<br>
 #AINU #AINUCapital #Crypto #Forecasts #CryptoTrading https://t.co/D41wbtHrel</p>&mdash; Ainu (@ainu_ae) <a href="https://x.com/ainu_ae/status/2122530572480483814?ref_src=twsrc%5Etfw">November 17, 2026</a></blockquote>
 <script async src="https://platform.x.com/widgets.js" charset="utf-8"></script>
 

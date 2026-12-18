@@ -4,6 +4,7 @@
 //!
 //! - `notes:ready`   the renderer has started
 //! - `notes:scene`   the scene file was loaded; the detail is the note count
+//! - `notes:failed`  the scene file could not be read; nothing will be drawn
 //! - `notes:select`  a note was selected; -1 when the selection was cleared
 //! - `notes:hover`   the pointer is over a note; -1 when it is over none
 //! - `notes:lost`    the browser took the GPU device away; the scene is gone

@@ -74,7 +74,18 @@ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", 
   "October", "November", "December"];
 const LIST_BATCH = 20;
 const SEARCH_DELAY_MS = 180;
+/**
+ * How long the page waits on the scene before it shows the list instead. The
+ * scene keeps loading, and the switch to 3D appears once it is ready.
+ */
+const SCENE_PATIENCE_MS = 15000;
+/** How long the renderer has, once its files are in, to start and read the scene. */
 const SCENE_TIMEOUT_MS = 15000;
+/** A chunk of notes that failed to load is not asked for again sooner than this. */
+const CHUNK_RETRY_MS = 5000;
+/** A lost GPU reloads the page at most once in this long. */
+const LOST_RELOAD_MS = 60000;
+const LOST_RELOAD_KEY = "notes:lost-reload";
 /** Set on <html> by the script in the page's head; see build.py. */
 const WAITING_FOR_SCENE = "waiting-for-scene";
 const LABEL_STRIDE = 5;
@@ -103,6 +114,7 @@ const tagBar = element<HTMLElement>("tag-bar");
 const sceneMount = element<HTMLElement>("scene");
 const labelLayer = element<HTMLElement>("scene-labels");
 const preview = element<HTMLElement>("preview");
+const timeline = element<HTMLElement>("timeline");
 const listSummary = element<HTMLElement>("list-summary");
 const listItems = element<HTMLElement>("list-items");
 const listMore = element<HTMLElement>("list-more");
@@ -145,10 +157,18 @@ async function fetchBytes(path: string): Promise<ArrayBuffer> {
 }
 
 const chunks = new Map<number, Promise<Note[]>>();
+/** When each chunk last failed to load. */
+const chunkFailures = new Map<number, number>();
 
 function loadChunk(chunk: number): Promise<Note[]> {
   let pending = chunks.get(chunk);
   if (!pending) {
+    // The scene's labels ask for their notes on every frame, so a chunk that
+    // just failed would otherwise be fetched sixty times a second.
+    const failedAt = chunkFailures.get(chunk);
+    if (failedAt !== undefined && performance.now() - failedAt < CHUNK_RETRY_MS) {
+      return Promise.reject(new Error(`data/notes/${chunk}.json failed a moment ago`));
+    }
     pending = fetchJson<NoteRow[]>(`data/notes/${chunk}.json`).then((rows) =>
       rows.map(([slug, title, date, tags, summary, lang, cover, coverAlt], offset) => ({
         id: chunk * manifest.chunk + offset,
@@ -162,7 +182,10 @@ function loadChunk(chunk: number): Promise<Note[]> {
         coverAlt,
       })),
     );
-    pending.catch(() => chunks.delete(chunk));
+    pending.catch(() => {
+      chunks.delete(chunk);
+      chunkFailures.set(chunk, performance.now());
+    });
     chunks.set(chunk, pending);
   }
   return pending;
@@ -639,15 +662,24 @@ function setTag(tag: number, active: boolean): void {
 
 // ---------------------------------------------------------------- preview
 
+/** Empties the preview, keeping keyboard focus on something still on screen. */
+function hidePreview(): void {
+  const hadFocus = preview.contains(document.activeElement);
+  selected = -1;
+  preview.hidden = true;
+  preview.textContent = "";
+  if (hadFocus && !viewSwitch.hidden) {
+    viewSwitch.focus();
+  }
+  updateInsets();
+}
+
 function closePreview(): void {
   if (selected < 0 && preview.hidden) {
     return;
   }
-  selected = -1;
-  preview.hidden = true;
-  preview.textContent = "";
+  hidePreview();
   scene?.select(-1);
-  updateInsets();
 }
 
 async function openPreview(id: number): Promise<void> {
@@ -849,13 +881,34 @@ function overlaps(a: DOMRect, b: DOMRect): boolean {
   return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 }
 
-function waitForEvent(name: string, milliseconds: number): Promise<void> {
+/** Resolves when the scene sends `name`, and rejects if it sends `failure` first. */
+function sceneEvent(name: string, failure?: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(() => reject(new Error(`${name} did not arrive`)), milliseconds);
-    window.addEventListener(name, () => {
-      window.clearTimeout(timer);
-      resolve();
-    }, { once: true });
+    const settle = (error?: Error) => {
+      window.removeEventListener(name, onEvent);
+      if (failure) {
+        window.removeEventListener(failure, onFailure);
+      }
+      if (error) {
+        reject(error);
+      } else {
+        resolve();
+      }
+    };
+    const onEvent = () => settle();
+    const onFailure = () => settle(new Error(`the scene sent ${failure}`));
+    window.addEventListener(name, onEvent);
+    if (failure) {
+      window.addEventListener(failure, onFailure);
+    }
+  });
+}
+
+/** Rejects if `promise` takes longer than `milliseconds`, counted from now. */
+function within<T>(promise: Promise<T>, milliseconds: number, what: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(`${what} did not arrive in time`)), milliseconds);
+    promise.then(resolve, reject).finally(() => window.clearTimeout(timer));
   });
 }
 
@@ -871,19 +924,75 @@ async function hasWebGpu(): Promise<boolean> {
   }
 }
 
+/**
+ * Downloads and starts the scene. The downloads take as long as the network
+ * needs, which `start` does not wait for; only the renderer's own start-up is
+ * timed. A scene that fails after its module started is stopped, so it does not
+ * keep drawing behind the list.
+ */
 async function startScene(): Promise<SceneBindings> {
-  const ready = waitForEvent("notes:ready", SCENE_TIMEOUT_MS);
-  // If loading fails first, nobody waits for this promise any more.
-  ready.catch(() => undefined);
+  // The renderer may start while `default` is still running, so listen first.
+  const ready = sceneEvent("notes:ready");
   const [bindings, bytes] = await Promise.all([
     import(`${base}pkg/pooya_notes.js?v=${build}`) as Promise<SceneBindings>,
     fetchBytes("data/scene.bin"),
   ]);
   await bindings.default({ module_or_path: asset("pkg/pooya_notes_bg.wasm") });
-  await ready;
-  bindings.set_reduced_motion(reducedMotion.matches);
-  bindings.load_scene(new Uint8Array(bytes));
+  try {
+    await within(ready, SCENE_TIMEOUT_MS, "notes:ready");
+    bindings.set_reduced_motion(reducedMotion.matches);
+    const loaded = sceneEvent("notes:scene", "notes:failed");
+    bindings.load_scene(new Uint8Array(bytes));
+    await within(loaded, SCENE_TIMEOUT_MS, "notes:scene");
+  } catch (error) {
+    bindings.set_paused(true);
+    sceneMount.querySelector("canvas")?.remove();
+    throw error;
+  }
   return bindings;
+}
+
+/**
+ * The browser took the GPU away and the scene is gone. The list carries on. A
+ * reader who was looking at the scene gets it back with a reload, but not more
+ * than once a minute: a device that is lost again straight away would
+ * otherwise reload the page for ever.
+ */
+function sceneLost(): void {
+  if (!scene) {
+    return;
+  }
+  const wasShowing = view === "3d";
+  scene = null;
+  viewSwitch.hidden = true;
+  for (const button of listItems.querySelectorAll<HTMLElement>("[data-locate]")) {
+    button.hidden = true;
+  }
+  labelLayer.textContent = "";
+  labels.clear();
+  labelWidths.clear();
+  reticles.length = 0;
+  sceneMount.querySelector("canvas")?.remove();
+  hidePreview();
+  setView("list");
+  if (!wasShowing) {
+    return;
+  }
+  try {
+    const last = Number(sessionStorage.getItem(LOST_RELOAD_KEY) ?? 0);
+    if (Date.now() - last < LOST_RELOAD_MS) {
+      return;
+    }
+    sessionStorage.setItem(LOST_RELOAD_KEY, String(Date.now()));
+  } catch {
+    // Without storage there is no way to tell a loop from a one-off.
+    return;
+  }
+  if (document.visibilityState === "visible") {
+    location.reload();
+  } else {
+    document.addEventListener("visibilitychange", () => location.reload(), { once: true });
+  }
 }
 
 function setView(next: View): void {
@@ -893,6 +1002,8 @@ function setView(next: View): void {
   // The page no longer waits for the scene.
   root.classList.remove(WAITING_FOR_SCENE);
   view = next;
+  // In 3D the timeline is only hidden from sight; keep keyboard focus out of it.
+  timeline.inert = view === "3d";
   document.body.classList.toggle("view-3d", view === "3d");
   document.body.classList.toggle("view-list", view === "list");
   viewSwitch.textContent = view === "3d" ? "Show list" : "Show 3D";
@@ -957,6 +1068,8 @@ function listen(): void {
     const button = (event.target as HTMLElement).closest<HTMLElement>("[data-locate]");
     if (button && scene) {
       setView("3d");
+      // The button is now out of sight, so focus moves to the way back.
+      viewSwitch.focus();
       scene.select(Number(button.dataset.locate));
     }
   });
@@ -987,10 +1100,7 @@ function listen(): void {
     if (id >= 0) {
       void openPreview(id);
     } else if (selected >= 0) {
-      selected = -1;
-      preview.hidden = true;
-      preview.textContent = "";
-      updateInsets();
+      hidePreview();
     }
   });
 
@@ -1001,13 +1111,7 @@ function listen(): void {
       location.reload();
     }
   });
-  window.addEventListener("notes:lost", () => {
-    if (document.visibilityState === "visible") {
-      location.reload();
-    } else {
-      document.addEventListener("visibilitychange", () => location.reload(), { once: true });
-    }
-  });
+  window.addEventListener("notes:lost", sceneLost);
 }
 
 async function start(): Promise<void> {
@@ -1015,6 +1119,7 @@ async function start(): Promise<void> {
   // list if this browser has WebGPU, so the list never flashes by first. The
   // scene starts loading at once, alongside everything else.
   const waiting = root.classList.contains(WAITING_FOR_SCENE);
+  timeline.inert = waiting;
   const starting: Promise<SceneBindings | null> = hasWebGpu()
     .then((supported) => (supported ? startScene() : null))
     .catch((error) => {
@@ -1022,10 +1127,13 @@ async function start(): Promise<void> {
       sceneMount.querySelector("canvas")?.remove();
       return null;
     });
+  const patience = new Promise<"late">((resolve) => window.setTimeout(() => resolve("late"), SCENE_PATIENCE_MS));
 
   adoptPrerenderedList();
-  listen();
   manifest = await fetchJson<Manifest>("data/manifest.json");
+  // Only now: until the manifest is in, the search form and tag links work as
+  // plain links and a form, without this script.
+  listen();
 
   const parameters = new URLSearchParams(location.search);
   query = (parameters.get("q") ?? "").trim();
@@ -1042,6 +1150,12 @@ async function start(): Promise<void> {
     await applyFilters();
   }
 
+  // A slow connection gets the list after a while; the scene can still arrive
+  // later, and then the switch to 3D appears.
+  const late = (await Promise.race([starting, patience])) === "late";
+  if (late) {
+    setView("list");
+  }
   scene = await starting;
   if (!scene) {
     // No WebGPU, or the scene failed to start: the list is the site.
@@ -1058,9 +1172,10 @@ async function start(): Promise<void> {
   }
   requestAnimationFrame(placeLabels);
 
-  // The scene is the default view, unless the address asks for the list.
+  // The scene is the default view, unless the address asks for the list, or
+  // the reader has been on the list while the scene was loading.
   const located = await wantedNote;
-  if (located >= 0 || (waiting && !wantsList)) {
+  if (!late && (located >= 0 || (waiting && !wantsList))) {
     setView("3d");
     if (located >= 0) {
       scene.select(located);
@@ -1073,4 +1188,5 @@ async function start(): Promise<void> {
 start().catch((error) => {
   console.error(error);
   root.classList.remove(WAITING_FOR_SCENE);
+  timeline.inert = false;
 });
