@@ -57,6 +57,34 @@ pub fn mount_canvas(context: &RenderContext) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn mount_canvas(_context: &RenderContext) {}
 
+/// Sib starts its web surface at the size of the browser viewport. Our canvas
+/// lives in a resizable panel, so projection, pointer input and the surface
+/// must all use the panel's physical dimensions instead.
+#[cfg(target_arch = "wasm32")]
+pub fn size_canvas(context: &mut RenderContext) {
+    use sib::render::winit::platform::web::WindowExtWebSys;
+
+    let Some(canvas) = context.window.canvas() else {
+        return;
+    };
+    let scale = context.window.scale_factor().max(1.0);
+    let width = (f64::from(canvas.client_width()) * scale).round() as u32;
+    let height = (f64::from(canvas.client_height()) * scale).round() as u32;
+    if width == 0 || height == 0 || (context.size.width == width && context.size.height == height) {
+        return;
+    }
+    context.size.width = width;
+    context.size.height = height;
+    context.surface_config.width = width;
+    context.surface_config.height = height;
+    context
+        .surface
+        .configure(&context.device, &context.surface_config);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn size_canvas(_context: &mut RenderContext) {}
+
 #[cfg(target_arch = "wasm32")]
 pub fn set_cursor(context: &RenderContext, cursor: &str) {
     use sib::render::winit::platform::web::WindowExtWebSys;

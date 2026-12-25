@@ -1,35 +1,59 @@
-<main id="content">
+<main id="content" class="archive">
   <h1 class="visually-hidden">{{ title }}</h1>
-
-  <section class="toolbar" aria-label="Search and filters">
-    <form class="search" id="search" role="search" action="{{ base }}" method="get">
-      <label class="search-prompt" for="search-input" aria-hidden="true">$ grep</label>
-      <input id="search-input" name="q" type="search" placeholder="Search" autocomplete="off" spellcheck="false"
-        aria-label="Search all notes">
-      <span class="search-status" id="search-status" aria-live="polite"></span>
-      <button class="btn" id="view-switch" type="button" hidden>Show list</button>
-      <a class="btn" href="{{ base }}feed.xml">RSS</a>
-    </form>
-    <nav class="tag-bar" id="tag-bar" aria-label="Filter by tag">
-      {{ tag_bar }}
-    </nav>
-  </section>
-
-  <div class="scene" id="scene" aria-hidden="true">
-    <div class="scene-scan"></div>
-    <p class="scene-status">Loading...</p>
-    <div class="scene-labels" id="scene-labels"></div>
-  </div>
-
-  <aside class="preview" id="preview" aria-live="polite" hidden></aside>
-
-  <section class="timeline" id="timeline" aria-label="All notes">
-    <div class="timeline-inner">
-      <p class="list-summary" id="list-summary" data-count="{{ count }}">{{ count_label }}</p>
-      <div id="list-items">
-        {{ items }}
+  <div class="archive-column">
+    <div class="toolbar">
+      <form class="search" id="search" role="search" action="{{ base }}" method="get">
+        <label class="search-field" for="search-input">
+          <span class="search-prompt" aria-hidden="true">$ grep</span>
+          <input id="search-input" name="q" type="search" placeholder="notes" autocomplete="off"
+            autocapitalize="none" spellcheck="false" enterkeyhint="search" aria-label="Search notes" aria-keyshortcuts="/">
+          <kbd aria-hidden="true">/</kbd>
+        </label>
+        <button class="btn" id="topics" type="button" aria-expanded="false" aria-controls="tag-bar" hidden>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 6h5m4 0h7M2 14h8m4 0h4"/><circle cx="9" cy="6" r="2"/><circle cx="12" cy="14" r="2"/></svg>
+          Topics<span id="topic-count"></span>
+        </button>
+      </form>
+      <nav class="tag-bar" id="tag-bar" aria-label="Filter by topic">
+{{ tag_bar }}
+      </nav>
+      <div class="results">
+        <p id="list-summary" aria-live="polite">{{ count_label }}</p>
+        <button id="clear" type="button" hidden>Clear all</button>
       </div>
-      <div class="list-more" id="list-more" aria-live="polite"></div>
+      <p id="search-status" role="status"></p>
     </div>
-  </section>
+    <section id="timeline" aria-label="Notes, newest first">
+      <div id="list-items">
+{{ items }}
+      </div>
+      <button id="list-more" type="button" aria-controls="list-items" hidden></button>
+      {{ pages }}
+    </section>
+  </div>
+  <aside id="map-panel" aria-label="Map of related notes" hidden>
+    <div class="map-inner">
+      <div id="scene">
+        <canvas id="flat-map" aria-hidden="true"></canvas>
+        <div id="scene-labels"></div>
+        <div class="map-head">
+          <span class="map-title">Note map</span><span class="map-hint">Tap a point to preview</span>
+          <button id="expand-map" type="button" aria-label="Expand map">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/></svg>
+          </button>
+        </div>
+        <p id="scene-status" role="status">Loading map…</p>
+      </div>
+      <section id="preview" aria-label="Selected note" hidden>
+        <div id="preview-text" aria-live="polite"></div>
+        <a id="preview-cover" hidden></a>
+        <button type="button" id="dismiss" aria-label="Close preview">×</button>
+        <div class="preview-actions">
+          <a id="read-note">Read note <span aria-hidden="true">→</span></a>
+          <button type="button" id="previous" aria-label="Previous match">←</button>
+          <button type="button" id="next" aria-label="Next match">→</button>
+        </div>
+      </section>
+    </div>
+  </aside>
 </main>

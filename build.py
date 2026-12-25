@@ -27,6 +27,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 import unicodedata
@@ -41,7 +42,7 @@ WASM_BUDGET_BYTES = 6 * 1024 * 1024
 
 MONTHS = ["January", "February", "March", "April", "May", "June", "July",
           "August", "September", "October", "November", "December"]
-RESERVED_SLUGS = {"assets", "data", "pkg", "pagefind", "tags", "feed.xml",
+RESERVED_SLUGS = {"assets", "data", "pkg", "pagefind", "page", "tags", "feed.xml",
                   "sitemap.xml", "404.html", "index.html"}
 TAG_ALIASES = {"c++": "cpp", "c#": "csharp", "f#": "fsharp"}
 RTL_LANGUAGES = {"ar", "fa", "he", "ur"}
@@ -54,17 +55,12 @@ COVER_WIDTHS = [480, 960, 1600]
 COVER_FORMATS = [("webp", "image/webp"), ("jpg", "image/jpeg")]
 COVER_SETTINGS = "v2 webp80 jpg82"
 SLUGS_PER_BUCKET = 256
-# Runs before the page is drawn. With WebGPU the list is hidden from the first
-# frame, so the scene is the first thing a visitor sees. Without it, or when
-# the address asks for the list, the list shows as usual.
-WAIT_FOR_SCENE = """<script>
-    (function () {
-      var asked = new URLSearchParams(location.search);
-      if (navigator.gpu && (asked.get("view") !== "list" || asked.has("note"))) {
-        document.documentElement.classList.add("waiting-for-scene");
-      }
-    })();
-  </script>"""
+TAG_LABELS = {"webgpu": "WebGPU", "wasm": "Wasm", "cpp": "C++", "ai": "AI", "webrtc": "WebRTC",
+              "gpu": "GPU", "javascript": "JavaScript", "typescript": "TypeScript", "csharp": "C#"}
+
+
+def tag_label(tag: str) -> str:
+    return TAG_LABELS.get(tag, tag.replace("-", " ").title())
 
 
 class BuildError(Exception):
@@ -94,6 +90,10 @@ class Note:
     cover: "Cover | None" = None
     id: int = -1
 
+    @property
+    def minutes(self) -> int:
+        return max(1, round(self.words / 200))
+
 
 @dataclasses.dataclass
 class Cover:
@@ -120,6 +120,17 @@ class Cover:
 
     def largest(self, extension: str) -> str:
         return self.file(self.widths[-1] if self.widths else 0, extension)
+
+    @property
+    def fallback(self) -> str:
+        return "jpg" if "jpg" in self.formats else self.formats[-1]
+
+    def dimensions(self) -> tuple[int, int]:
+        """Pixel size of the file we publish, which may be smaller than the original."""
+        if not self.width or not self.height:
+            return (0, 0)
+        width = self.widths[-1] if self.widths else self.width
+        return width, max(1, round(self.height * width / self.width))
 
 
 # ---------------------------------------------------------------- utilities
@@ -368,7 +379,7 @@ def git_revised(content_dir: Path) -> dict[str, dt.date]:
     """
     try:
         output = subprocess.run(
-            ["git", "log", "--format=%x00%cs", "--name-only", "--", str(content_dir)],
+            ["git", "-c", "core.quotePath=false", "log", "--format=%x00%cs", "--name-only", "--", str(content_dir)],
             cwd=ROOT, capture_output=True, text=True, check=True,
         ).stdout
     except (OSError, subprocess.CalledProcessError):
@@ -430,7 +441,8 @@ def load_notes(site: "Site", content_dir: Path, cache_dir: Path, include_drafts:
             raise BuildError(f"{source}: a note can have at most {MAX_TAGS_PER_NOTE} tags, this one has {len(tags)}")
 
         rendered = render_markdown(md, body, source, cache_dir)
-        summary = str(meta.get("summary", "")).strip() or str(rendered["first_paragraph"])
+        summary = (str(meta.get("summary", "")).strip() or str(rendered["first_paragraph"])
+                   or plain_text(str(rendered["html"])) or title)
         if len(summary) > 220:
             summary = summary[:217].rsplit(" ", 1)[0] + "…"
 
@@ -452,6 +464,8 @@ def load_notes(site: "Site", content_dir: Path, cache_dir: Path, include_drafts:
             note.image_alt = str(meta.get("image_alt", "")).strip()
         if "updated" in meta:
             note.updated = parse_date(meta["updated"], source, "updated")
+            if note.updated < date:
+                raise BuildError(f"{source}: 'updated' is earlier than 'date'")
         elif source in revised and revised[source] > date:
             note.updated = revised[source]
         notes.append(note)
@@ -468,7 +482,7 @@ def resolve_note_links(notes: list[Note], base: str) -> None:
 
     for note in notes:
         def replace(match: re.Match[str]) -> str:
-            key, fragment = match.group(1), match.group(2) or ""
+            key, fragment = html.unescape(match.group(1)), match.group(2) or ""
             target = by_key.get(key)
             if target is None:
                 raise BuildError(f"{note.source}: links to '{key}', which is not a note")
@@ -533,7 +547,7 @@ def render_cover(note: Note, cache_dir: Path, out: Path) -> Cover:
         largest = min(picture.width, COVER_WIDTHS[-1])
         widths = [width for width in COVER_WIDTHS if width < largest] + [largest]
         for width in widths:
-            height = round(picture.height * width / picture.width)
+            height = max(1, round(picture.height * width / picture.width))
             sized = picture.resize((width, height), Image.Resampling.LANCZOS)
             sized.save(cached / f"cover-{width}.webp", quality=80, method=4)
             sized.save(cached / f"cover-{width}.jpg", quality=82, optimize=True, progressive=True)
@@ -575,7 +589,7 @@ def remote_cover(note: Note, cache_file: Path) -> Cover | None:
         candidate = note.image if ext == extension.lower() else f"{address}.{ext}"
         try:
             with urllib.request.urlopen(urllib.request.Request(candidate, method="HEAD"), timeout=10) as answer:
-                if answer.status == 200:
+                if answer.status == 200 and answer.headers.get_content_type().startswith("image/"):
                     formats.append(ext)
         except (urllib.error.URLError, OSError, ValueError):
             continue
@@ -770,6 +784,10 @@ class Site:
         self.config = config
         self.out = out
         self.build_id = build_id
+        self.chunk = int(config["chunk_size"])
+        if self.chunk < 1:
+            raise BuildError("chunk_size must be positive")
+        self.sitemap: list[tuple[str, dt.date | None, str]] = []
         self.origin = str(config["origin"]).rstrip("/")
         self.base = "/" + str(config["base_path"]).strip("/") + "/"
         if self.base == "//":
@@ -804,43 +822,63 @@ class Site:
         return (f'<a class="tag" dir="auto" href="{self.href(f"tags/{tag}/")}" style="--tag:{self.colour(tag)}"'
                 f'{extra}>#{esc(tag)}</a>')
 
-    def nav(self) -> str:
+    def nav(self, path: str) -> str:
         items = []
         for entry in self.config.get("nav", []):  # type: ignore[union-attr]
             href = str(entry["href"])
             external = re.match(r"^https?://", href) is not None
-            current = ' aria-current="page"' if href.rstrip("/") == self.base.rstrip("/") else ""
+            current = ' aria-current="page"' if href.rstrip("/") == self.href(path).rstrip("/") else ""
             target = ' target="_blank" rel="noopener noreferrer"' if external else ""
             download = " download" if entry.get("download") else ""
-            items.append(f'      <a href="{esc(href)}"{current}{target}{download}>{esc(entry["label"])}</a>')
+            items.append(f'          <a href="{esc(href)}"{current}{target}{download}>{esc(entry["label"])}</a>')
         return "\n".join(items)
 
     def page(self, *, path: str, title: str, description: str, body: str, body_class: str,
              og_type: str, json_ld: object, head_extra: str = "", scripts: str = "",
              lang: str = "en", robots: str = "index, follow",
-             social_image: str = "", social_image_alt: str = "") -> None:
+             social_image: str = "", social_image_alt: str = "",
+             image_size: tuple[int, int] = (0, 0), lastmod: dt.date | None = None) -> None:
         canonical = self.url(path)
+        if "noindex" not in robots:
+            image = social_image if social_image.startswith(self.origin + "/") else ""
+            self.sitemap.append((canonical, lastmod, image))
+        if not social_image:
+            social_image = urllib.parse.urljoin(self.origin + "/", str(self.config["social_image"]))
+            social_image_alt = str(self.config.get("social_image_alt", self.config["author"]))
+            image_size = (int(self.config.get("social_image_width", 0)), int(self.config.get("social_image_height", 0)))
+        width, height = image_size
+        image_meta = ""
+        if width and height:
+            image_meta = (f'<meta property="og:image:width" content="{width}">\n  '
+                          f'<meta property="og:image:height" content="{height}">')
+        if not path:
+            controls = render_template("views.html", {})
+        elif og_type == "article":
+            controls = render_template("reader.html", {"base": self.base, "canonical": esc(canonical)})
+        else:
+            controls = f'<a class="back" href="{self.base}">← Notes</a>'
         context = {
             "lang": esc(lang),
             "title": esc(title),
             "description": esc(description),
             "author": esc(self.config["author"]),
-            "robots": robots,
+            "robots": robots + (", max-image-preview:large" if "noindex" not in robots else ""),
             "og_type": og_type,
             "site_title": esc(self.config["title"]),
             "site_name": esc(self.config.get("site_name", self.config["title"])),
             "canonical": esc(canonical),
-            "social_image": esc(social_image or self.config["social_image"]),
-            "social_image_alt": esc(social_image_alt or self.config["author"]),
-            # Covers and the fallback card are both wide.
-            "twitter_card": "summary_large_image",
+            "social_image": esc(social_image),
+            "social_image_alt": esc(social_image_alt or title),
+            "image_meta": image_meta,
+            "twitter_card": "summary" if height and width <= height else "summary_large_image",
             "base": self.base,
             "build": self.build_id,
             "json_ld": json_for_script(json_ld),
             "head_extra": head_extra,
             "body_class": body_class,
             "wordmark": esc(self.config["wordmark"]),
-            "nav": self.nav(),
+            "header_controls": controls,
+            "nav": self.nav(path),
             "body": body,
             "year": dt.date.today().year,
             "origin": esc(self.origin),
@@ -864,110 +902,107 @@ class Site:
         """The address of one file of a cover, on this site or another."""
         return cover.file(width, extension) if cover.remote else self.href(cover.file(width, extension))
 
-    def social_image(self, note: Note) -> str:
-        """The picture shown when the note is shared: the largest JPEG."""
+    def cover_url(self, note: Note) -> str:
+        """Only the article's own image belongs in its schema and sitemap."""
         if note.cover:
-            jpg = "jpg" if "jpg" in note.cover.formats else note.cover.formats[-1]
-            file = note.cover.largest(jpg)
+            file = note.cover.largest(note.cover.fallback)
             return file if note.cover.remote else self.url(file)
-        return note.image or str(self.config["social_image"])
+        return urllib.parse.urljoin(self.origin + "/", note.image) if note.image else ""
 
     def cover(self, note: Note, css_class: str, sizes: str, eager: bool = False) -> str:
         """A <picture> of the cover, or nothing when the note has none."""
         loading = ' fetchpriority="high"' if eager else ' loading="lazy" decoding="async"'
-        alt = f'alt="{esc(note.image_alt)}"'
+        alt = f'alt="{esc(note.image_alt or note.title)}"'
         if note.cover is None:
             if not note.image:
                 return ""
             return f'<img class="{css_class}" src="{esc(note.image)}" {alt}{loading}>'
         cover = note.cover
-        size = f' width="{cover.width}" height="{cover.height}"' if cover.width and cover.height else ""
+        width, height = cover.dimensions()
+        size = f' width="{width}" height="{height}"' if width and height else ""
         sources = []
-        fallback = "jpg" if "jpg" in cover.formats else cover.formats[-1]
-        for extension, mime in COVER_FORMATS:
-            if extension not in cover.formats:
-                continue
+
+        def responsive(extension: str) -> str:
             if cover.remote:
-                srcset, fit = esc(cover.file(0, extension)), ""
-            else:
-                srcset = ", ".join(f"{self.href(cover.file(width, extension))} {width}w" for width in cover.widths)
-                fit = f' sizes="{sizes}"'
-            if extension == fallback:
-                sources.append(f'<img class="{css_class}" src="{esc(self.cover_href(cover, cover.widths[-1] if cover.widths else 0, fallback))}" '
-                               f'srcset="{srcset}"{fit}{size} {alt}{loading}>')
-            else:
-                sources.append(f'<source type="{mime}" srcset="{srcset}"{fit}>')
+                return f' srcset="{esc(cover.file(0, extension))}"'
+            srcset = ", ".join(f"{self.cover_href(cover, w, extension)} {w}w" for w in cover.widths)
+            return f' srcset="{srcset}" sizes="{sizes}"'
+
+        for extension, mime in COVER_FORMATS:
+            if extension in cover.formats and extension != cover.fallback:
+                sources.append(f'<source type="{mime}"{responsive(extension)}>')
+        # Always include the actual image, even for a remote PNG or .jpeg.
+        src = self.cover_href(cover, width, cover.fallback)
+        fit = "" if cover.remote else responsive(cover.fallback)
+        sources.append(f'<img class="{css_class}" src="{esc(src)}"{fit}{size} {alt}{loading}>')
         return "<picture>" + "".join(sources) + "</picture>"
 
-    def note_item(self, note: Note, heading: str = "h3") -> str:
-        tags = "".join(f"<li>{self.tag_link(tag)}</li>" for tag in note.tags)
-        tag_list = f'\n      <ul class="note-tags" aria-label="Tags">{tags}</ul>' if tags else ""
-        # The browser works out the direction of each title and summary, so a
-        # Persian note sits right to left among English ones.
+    def note_item(self, note: Note) -> str:
+        """The same compact row as noteItem in web/app.ts, also usable without JS."""
         language = ' dir="auto"' + (f' lang="{esc(note.lang)}"' if note.lang != "en" else "")
-        summary = f"<p{language}>{esc(note.summary)}</p>"
-        if note.image or note.cover:
-            # The summary on the left, the cover on the right.
-            summary = (f'<div class="note-media">{summary}'
-                       f'{self.cover(note, "note-cover", "(max-width: 620px) calc(100vw - 2rem), 16rem")}</div>')
-        return f"""  <article class="note-item" data-id="{note.id}">
-    <time datetime="{note.date.isoformat()}">{short_date(note.date)}</time>
-    <div>
-      <{heading}{language}><a href="{self.href(f"{note.slug}/")}">{esc(note.title)}</a></{heading}>
-      {summary}{tag_list}
-      <div class="note-actions">
-        <a class="btn" href="{self.href(f"{note.slug}/")}" aria-label="Read more: {esc(note.title)}">Read more</a>
-        <button class="btn" type="button" data-locate="{note.id}" hidden>Locate in 3D</button>
+        colour = self.colour(note.tags[0]) if note.tags else self.default_colour
+        tags = " / ".join(esc(tag_label(tag)) for tag in note.tags[:2])
+        topics = f' <span>·</span> <bdi>{tags}</bdi>' if tags else ""
+        return f"""    <article class="note-item" data-id="{note.id}">
+      <div class="byline" style="--tag:{colour}">
+        <time datetime="{note.date.isoformat()}">{short_date(note.date)}, {note.date.year}</time>
+        <span>·</span> {note.minutes} min{topics}
       </div>
-    </div>
-  </article>"""
+      <h2{language}><a href="{self.href(f"{note.slug}/")}">{esc(note.title)}</a></h2>
+      <p{language}>{esc(note.summary)}</p>
+    </article>"""
 
-    def note_list(self, notes: list[Note], heading: str = "h3") -> str:
-        """Newest first, with a divider each time the year changes."""
-        parts: list[str] = []
-        year: int | None = None
-        for note in notes:
-            if note.date.year != year:
-                year = note.date.year
-                parts.append(f'  <div class="year-divider" role="heading" aria-level="2">{year}</div>')
-            parts.append(self.note_item(note, heading))
-        return "\n".join(parts)
+    def note_list(self, notes: list[Note]) -> str:
+        return "\n".join(self.note_item(note) for note in notes)
+
+
+def page_path(prefix: str, number: int) -> str:
+    return prefix if number == 1 else f"{prefix}page/{number}/"
+
+
+def page_links(site: Site, prefix: str, number: int, total: int) -> str:
+    links = []
+    if number > 1:
+        links.append(f'<a rel="prev" href="{site.href(page_path(prefix, number - 1))}">← Newer notes</a>')
+    if number * site.chunk < total:
+        links.append(f'<a rel="next" href="{site.href(page_path(prefix, number + 1))}">Older notes →</a>')
+    if not links:
+        return ""
+    return '<nav class="archive-pages" aria-label="Archive pages">' + "".join(links) + '</nav>'
 
 
 def build_index(site: Site, notes: list[Note], tags: list[dict[str, object]]) -> None:
     config = site.config
-    newest = list(reversed(notes))[: int(config["chunk_size"])]  # type: ignore[call-overload]
+    newest = notes[-site.chunk:][::-1]
     bar = "\n".join(
-        "      " + site.tag_link(str(tag["name"]), f' data-tag="{i}" role="button" aria-pressed="false"')
+        f'        <a class="tag" href="{site.href("tags/" + str(tag["name"]) + "/")}" data-tag="{i}" '
+        f'dir="auto">{esc(tag["label"])}</a>'
         for i, tag in enumerate(tags[: int(config["tag_bar_size"])])  # type: ignore[call-overload]
     )
     body = render_template("index.html", {
         "base": site.base,
         "title": esc(config["title"]),
-        "count": len(notes),
-        "count_label": f"{len(notes)} note" + ("" if len(notes) == 1 else "s") + ", newest first",
+        "count_label": f"{len(notes)} note" + ("" if len(notes) == 1 else "s") + " · Newest first",
         "tag_bar": bar,
         "items": site.note_list(newest),
+        "pages": page_links(site, "", 1, len(notes)),
     })
     json_ld = {
         "@context": "https://schema.org",
         "@type": "Blog",
+        "@id": site.url() + "#blog",
         "name": config["title"],
         "description": config["description"],
         "url": site.url(),
         "inLanguage": "en",
         "isPartOf": {"@id": site.origin + "/#website"},
         "author": site.person(),
-        "blogPost": [{"@type": "BlogPosting", "headline": n.title, "url": site.url(f"{n.slug}/"),
-                      "datePublished": n.date.isoformat()} for n in newest[:20]],
+        "blogPost": [{"@id": site.url(f"{n.slug}/") + "#article"} for n in newest],
     }
-    # If the script cannot be loaded, nothing would ever show the list again.
-    scripts = (f'<script type="module" src="{site.base}assets/js/app.js?v={site.build_id}" '
-               f'onerror="document.documentElement.classList.remove(\'waiting-for-scene\')"></script>')
+    scripts = f'<script type="module" src="{site.base}assets/js/app.js?v={site.build_id}"></script>'
     site.page(path="", title=str(config.get("index_title", config["title"])),
-              description=str(config["description"]), body=body,
-              body_class="page-index view-list", og_type="website", json_ld=json_ld, scripts=scripts,
-              head_extra=WAIT_FOR_SCENE)
+              description=str(config["description"]), body=body, lastmod=max(n.updated or n.date for n in notes),
+              body_class="page-index view-list", og_type="website", json_ld=json_ld, scripts=scripts)
 
 
 def build_covers(site: Site, notes: list[Note]) -> None:
@@ -991,16 +1026,16 @@ def build_notes(site: Site, notes: list[Note]) -> None:
             neighbours.append(f'<a href="{site.href(f"{newer.slug}/")}" rel="next">'
                               f'<bdi>{esc(newer.title)}</bdi> &rarr;</a>')
 
-        meta = []
+        meta = [f'<li><time datetime="{note.date.isoformat()}">{short_date(note.date)}, {note.date.year}</time></li>',
+                f"<li>{note.minutes} min read</li>"]
         for tag in note.tags:
             search_filter = f' data-pagefind-filter="tag[data-tag]" data-tag="{esc(tag)}"'
             meta.append(f"<li>{site.tag_link(tag, search_filter)}</li>")
-        minutes = max(1, round(note.words / 200))
-        meta.append(f"<li>{minutes} min read</li>")
+        revision = ""
         if note.updated and note.updated != note.date:
-            meta.append(f'<li>Revised <time datetime="{note.updated.isoformat()}">{long_date(note.updated)}</time></li>')
+            revision = f'Revised <time datetime="{note.updated.isoformat()}">{long_date(note.updated)}</time> · '
 
-        history = f'{config["repository"]}/commits/{config["branch"]}/{note.source}'
+        history = f'{config["repository"]}/commits/{config["branch"]}/{quote(note.source)}'
         direction = ' dir="rtl"' if note.lang in RTL_LANGUAGES else ""
         body = render_template("note.html", {
             "base": site.base,
@@ -1009,13 +1044,12 @@ def build_notes(site: Site, notes: list[Note]) -> None:
             "lang": esc(note.lang),
             "direction": direction,
             "iso_date": note.date.isoformat(),
-            "long_date": long_date(note.date),
+            "revision": revision,
             "title": esc(note.title),
             "meta": "\n        ".join(meta),
             "content": note.body_html,
             "history": esc(history),
-            "cover": site.cover(note, "page-cover", "100vw", eager=True),
-            "cover_class": " has-cover" if note.image or note.cover else "",
+            "cover": site.cover(note, "page-cover", "(max-width: 800px) 100vw, 760px", eager=True),
             "footer_tags": "".join(site.tag_link(tag) for tag in note.tags),
             "author": esc(config["author"]),
             "origin": esc(site.origin),
@@ -1024,75 +1058,98 @@ def build_notes(site: Site, notes: list[Note]) -> None:
             "neighbours": ('        <nav class="note-neighbours" aria-label="Older and newer notes">\n          '
                            + "\n          ".join(neighbours) + "\n        </nav>\n") if neighbours else "",
         })
+        cover_url = site.cover_url(note)
+        canonical = site.url(f"{note.slug}/")
         json_ld = {
             "@context": "https://schema.org",
             "@type": "BlogPosting",
+            "@id": canonical + "#article",
             "headline": note.title,
             "description": note.summary,
-            "url": site.url(f"{note.slug}/"),
-            "mainEntityOfPage": site.url(f"{note.slug}/"),
+            "url": canonical,
+            "mainEntityOfPage": canonical,
             "datePublished": note.date.isoformat(),
             "dateModified": (note.updated or note.date).isoformat(),
             "inLanguage": note.lang,
             "keywords": note.tags,
             "wordCount": note.words,
-            "image": site.social_image(note),
             "copyrightYear": note.date.year,
             "copyrightHolder": site.person(),
             "author": site.person(),
             "publisher": site.person(),
-            "isPartOf": {"@type": "Blog", "name": config["title"], "url": site.url()},
+            "isPartOf": {"@id": site.url() + "#blog"},
         }
+        if cover_url:
+            json_ld["image"] = cover_url
         head = [f'<meta property="article:published_time" content="{note.date.isoformat()}">',
                 f'<meta property="article:modified_time" content="{(note.updated or note.date).isoformat()}">',
-                f'<meta property="article:author" content="{esc(config["author"])}">']
+                f'<meta property="article:author" content="{esc(site.origin)}/">']
         head += [f'<meta property="article:tag" content="{esc(tag)}">' for tag in note.tags]
         site.page(path=f"{note.slug}/", title=f"{note.title} | {config['title']}", description=note.summary,
                   body=body, body_class="page-note", og_type="article", json_ld=json_ld,
                   head_extra="\n  ".join(head), lang=note.lang,
-                  social_image=site.social_image(note) if note.image or note.cover else "",
+                  social_image=cover_url, image_size=note.cover.dimensions() if note.cover else (0, 0),
+                  lastmod=note.updated or note.date,
                   social_image_alt=note.image_alt or note.title,
                   scripts=f'<script type="module" src="{site.base}assets/js/note.js?v={site.build_id}"></script>')
 
         if note.asset_dir is not None:
             for asset in note.asset_dir.rglob("*"):
+                relative = asset.relative_to(note.asset_dir)
+                if asset.is_symlink() or any(part.startswith(".") for part in relative.parts):
+                    continue
                 if asset.is_file() and asset.suffix.lower() != ".md":
-                    target = site.out / note.slug / asset.relative_to(note.asset_dir)
+                    target = site.out / note.slug / relative
+                    if target.exists():
+                        raise BuildError(f"{asset}: would overwrite a generated file")
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(asset, target)
 
 
-def build_tag_pages(site: Site, notes: list[Note], tags: list[dict[str, object]]) -> None:
-    config = site.config
-    limit = 200
-    for tag in tags:
-        name = str(tag["name"])
-        tagged = [note for note in reversed(notes) if name in note.tags]
-        more = ""
-        if len(tagged) > limit:
-            more = (f'<p class="list-more">Showing the newest {limit} of {len(tagged)} notes. '
-                    f'<a href="{site.base}?tag={quote(name)}&amp;view=list">Browse all of them</a>.</p>')
-        label = f"{len(tagged)} note" + ("" if len(tagged) == 1 else "s")
-        body = render_template("tag.html", {
-            "base": site.base,
-            "tag": esc(name),
-            "colour": site.colour(name),
-            "count_label": label,
-            "items": site.note_list(tagged[:limit], heading="h2"),
-            "more": more,
-        })
-        description = f"{label} tagged #{name} in {config['title']}."
-        json_ld = {
-            "@context": "https://schema.org",
-            "@type": "CollectionPage",
-            "name": f"#{name}",
-            "description": description,
-            "url": site.url(f"tags/{name}/"),
-            "isPartOf": {"@type": "Blog", "name": config["title"], "url": site.url()},
-        }
-        robots = "index, follow" if site.tag_is_indexed(tag) else "noindex, follow"
-        site.page(path=f"tags/{name}/", title=f"#{name} | {config['title']}", description=description,
-                  body=body, body_class="page-tag", og_type="website", json_ld=json_ld, robots=robots)
+def build_collections(site: Site, notes: list[Note], tags: list[dict[str, object]]) -> None:
+    """Static links reach every note, including beyond the interactive list's first chunk."""
+    descriptions = dict(site.config.get("tag_descriptions", {}))
+    newest = notes[::-1]
+    for tag in [None, *tags]:
+        name = str(tag["name"]) if tag else ""
+        members = [n for n in newest if name in n.tags] if tag else newest
+        prefix = f"tags/{name}/" if tag else ""
+        total = len(members)
+        label = f"{total} note" + ("" if total == 1 else "s")
+        topic = tag_label(name)
+        title = f"{topic} notes" if tag else "Notes"
+        robots = "index, follow" if not tag or site.tag_is_indexed(tag) else "noindex, follow"
+        # The interactive archive already serves page 1.
+        for start in range(0 if tag else site.chunk, total, site.chunk):
+            number = start // site.chunk + 1
+            path = page_path(prefix, number)
+            page = members[start:start + site.chunk]
+            suffix = f" · Page {number}" if number > 1 else ""
+            description = descriptions.get(name, f"{label} about {topic} by {site.config['author']}.")
+            if number > 1:
+                description = (f"{title} by {site.config['author']}, page {number}. "
+                               f"From {long_date(page[-1].date)} to {long_date(page[0].date)}.")
+            body = render_template("collection.html", {
+                "base": site.base,
+                "section": "Tag" if tag else "Archive",
+                "heading": esc(f"#{name}" if tag else title),
+                "colour": site.colour(name),
+                "map_url": esc(site.base + "?view=map" + (f"&tag={quote(name)}" if tag else "")),
+                "count_label": label + suffix,
+                "items": site.note_list(page),
+                "pages": page_links(site, prefix, number, total),
+            })
+            json_ld = {
+                "@context": "https://schema.org",
+                "@type": "CollectionPage",
+                "name": title + suffix,
+                "description": description,
+                "url": site.url(path),
+                "isPartOf": {"@id": site.url() + "#blog"},
+            }
+            site.page(path=path, title=f"{title} by {site.config['author']}{suffix}", description=description,
+                      body=body, body_class="page-tag", og_type="website", json_ld=json_ld, robots=robots,
+                      lastmod=max(n.updated or n.date for n in members) if number == 1 else None)
 
 
 def build_not_found(site: Site) -> None:
@@ -1103,8 +1160,10 @@ def build_not_found(site: Site) -> None:
               robots="noindex")
 
 
-def build_data(site: Site, notes: list[Note], tags: list[dict[str, object]]) -> None:
-    chunk = int(site.config["chunk_size"])  # type: ignore[call-overload]
+def build_data(site: Site, notes: list[Note], tags: list[dict[str, object]], *,
+               webgpu: bool = True, search: bool = True) -> None:
+    chunk = site.chunk
+    labels = dict(site.config.get("map_labels", {}))  # type: ignore[call-overload]
     tag_index = {tag["name"]: i for i, tag in enumerate(tags)}
     data = site.out / "data"
     for start in range(0, len(notes), chunk):
@@ -1113,11 +1172,11 @@ def build_data(site: Site, notes: list[Note], tags: list[dict[str, object]]) -> 
         def cover_row(n: Note) -> object:
             if n.cover:
                 address = n.cover.address if n.cover.remote else site.href(n.cover.address)
-                return [address, n.cover.widths, n.cover.width, n.cover.height, n.cover.formats]
+                return [address, n.cover.widths, *n.cover.dimensions(), n.cover.formats]
             return n.image
 
         rows = [[n.slug, n.title, n.date.isoformat(), [tag_index[t] for t in n.tags], n.summary, n.lang,
-                 cover_row(n), n.image_alt]
+                 cover_row(n), n.image_alt or n.title, n.minutes, labels.get(n.slug, n.title)]
                 for n in notes[start:start + chunk]]
         write(data / "notes" / f"{start // chunk}.json", json.dumps(rows, ensure_ascii=False, separators=(",", ":")))
     # A link to a note in the scene names the note by its address, which never
@@ -1133,6 +1192,8 @@ def build_data(site: Site, notes: list[Note], tags: list[dict[str, object]]) -> 
     write(data / "scene.bin", scene_bytes(notes, tags, site.default_colour))
     write(data / "manifest.json", json.dumps({
         "build": site.build_id,
+        "webgpu": webgpu,
+        "search": search,
         "count": len(notes),
         "chunk": chunk,
         "slugBuckets": buckets,
@@ -1153,7 +1214,7 @@ def build_feed(site: Site, notes: list[Note]) -> None:
     entries = []
     for note in newest:
         categories = "".join(f'\n    <category term="{esc(tag)}"/>' for tag in note.tags)
-        entries.append(f"""  <entry>
+        entries.append(f"""  <entry xml:lang="{esc(note.lang)}">
     <title>{esc(note.title)}</title>
     <link href="{esc(site.url(f'{note.slug}/'))}"/>
     <id>{esc(site.url(f'{note.slug}/'))}</id>
@@ -1162,7 +1223,7 @@ def build_feed(site: Site, notes: list[Note]) -> None:
     <summary>{esc(note.summary)}</summary>{categories}
   </entry>""")
     feed = f"""<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom">
+<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en">
   <title>{esc(config['title'])}</title>
   <subtitle>{esc(config['description'])}</subtitle>
   <link href="{esc(site.url())}"/>
@@ -1180,18 +1241,17 @@ def build_feed(site: Site, notes: list[Note]) -> None:
     write(site.out / "feed.xml", feed)
 
 
-def build_sitemap(site: Site, notes: list[Note], tags: list[dict[str, object]]) -> None:
-    newest = max((n.updated or n.date for n in notes), default=dt.date.today())
-    rows = [(site.url(), newest)]
-    rows += [(site.url(f"{n.slug}/"), n.updated or n.date) for n in reversed(notes)]
-    for tag in filter(site.tag_is_indexed, tags):
-        dates = [n.updated or n.date for n in notes if tag["name"] in n.tags]
-        rows.append((site.url(f"tags/{tag['name']}/"), max(dates)))
-    body = "\n".join(f"  <url>\n    <loc>{esc(loc)}</loc>\n    <lastmod>{date.isoformat()}</lastmod>\n  </url>"
-                     for loc, date in rows)
+def build_sitemap(site: Site) -> None:
+    entries = []
+    for loc, date, image in site.sitemap:
+        modified = f"    <lastmod>{date.isoformat()}</lastmod>\n" if date else ""
+        image_xml = f"    <image:image><image:loc>{esc(image)}</image:loc></image:image>\n" if image else ""
+        entries.append(f"  <url>\n    <loc>{esc(loc)}</loc>\n{modified}{image_xml}  </url>")
+    body = "\n".join(entries)
     write(site.out / "sitemap.xml",
           f'<?xml version="1.0" encoding="UTF-8"?>\n'
-          f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{body}\n</urlset>\n')
+          f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" '
+          f'xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n{body}\n</urlset>\n')
 
 
 # ------------------------------------------------------------ external tools
@@ -1270,16 +1330,45 @@ def build_search(site: Site, notes: list[Note]) -> None:
 
 # ------------------------------------------------------------------ commands
 
+def check_output(out: Path, content: Path) -> None:
+    """Never replace a source tree or a directory that isn't our build output."""
+    target = out.resolve()
+    content = content.resolve()
+    if (out.is_symlink() or ROOT.is_relative_to(target) or content.is_relative_to(target)
+            or target.is_relative_to(content)):
+        raise BuildError(f"unsafe output directory: {out}")
+    if not out.exists() or (out.is_dir() and not any(out.iterdir())):
+        return
+    expected = (".nojekyll", "data/manifest.json", "index.html", "data/scene.bin")
+    if not all((out / name).is_file() for name in expected):
+        raise BuildError(f"{out} is not an empty directory or a previous notes build")
+
+
 def command_build(args: argparse.Namespace) -> None:
     started = time.monotonic()
-    config = tomllib.loads((ROOT / "site.toml").read_text(encoding="utf-8"))
-    out = Path(args.out).resolve()
+    out = Path(args.out).absolute()
     content = Path(args.content).resolve()
-    build_id = hashlib.sha256(str(time.time_ns()).encode()).hexdigest()[:10]
+    check_output(out, content)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    # Build on the same filesystem and keep the working site until every step succeeds.
+    with tempfile.TemporaryDirectory(prefix=".notes-build-", dir=out.parent) as directory:
+        staged, previous = Path(directory) / "site", Path(directory) / "previous"
+        build_site(args, content, staged)
+        check_output(out, content)
+        if out.exists():
+            out.rename(previous)
+        try:
+            staged.rename(out)
+        except OSError:
+            if previous.exists():
+                previous.rename(out)
+            raise
+    log(f"Built {out} in {time.monotonic() - started:.1f}s")
 
-    if out.exists():
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
+
+def build_site(args: argparse.Namespace, content: Path, out: Path) -> None:
+    config = tomllib.loads((ROOT / "site.toml").read_text(encoding="utf-8"))
+    build_id = hashlib.sha256(str(time.time_ns()).encode()).hexdigest()[:10]
     site = Site(config, out, build_id)
 
     log(f"Reading notes from {content}")
@@ -1292,7 +1381,7 @@ def command_build(args: argparse.Namespace) -> None:
     for note in notes:
         for tag in note.tags:
             counts[tag] = counts.get(tag, 0) + 1
-    tags = [{"name": name, "color": site.colour(name), "count": number}
+    tags = [{"name": name, "label": tag_label(name), "color": site.colour(name), "count": number}
             for name, number in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
     if len(tags) >= NO_TAG:
         raise BuildError("there are too many different tags")
@@ -1301,11 +1390,11 @@ def command_build(args: argparse.Namespace) -> None:
     build_covers(site, notes)
     build_index(site, notes, tags)
     build_notes(site, notes)
-    build_tag_pages(site, notes, tags)
+    build_collections(site, notes, tags)
     build_not_found(site)
-    build_data(site, notes, tags)
+    build_data(site, notes, tags, webgpu=not args.skip_wasm, search=not args.skip_search)
     build_feed(site, notes)
-    build_sitemap(site, notes, tags)
+    build_sitemap(site)
     shutil.copytree(ROOT / "assets", out / "assets", dirs_exist_ok=True)
     write(out / ".nojekyll", "")
 
@@ -1322,15 +1411,13 @@ def command_build(args: argparse.Namespace) -> None:
         log("Indexing for search")
         build_search(site, notes)
 
-    log(f"Built {out} in {time.monotonic() - started:.1f}s")
-
 
 def command_serve(args: argparse.Namespace) -> None:
     import http.server
 
     config = tomllib.loads((ROOT / "site.toml").read_text(encoding="utf-8"))
-    base = "/" + str(config["base_path"]).strip("/") + "/"
     out = Path(args.out).resolve()
+    base = Site(config, out, "preview").base
 
     class Handler(http.server.SimpleHTTPRequestHandler):
         extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map,
@@ -1339,14 +1426,28 @@ def command_serve(args: argparse.Namespace) -> None:
         def __init__(self, *handler_args, **handler_kwargs):
             super().__init__(*handler_args, directory=str(out), **handler_kwargs)
 
-        def do_GET(self) -> None:
+        def send_head(self):
+            # Both GET and HEAD must resolve the same /notes/ URLs.
             if not self.path.startswith(base):
                 self.send_response(302)
                 self.send_header("Location", base)
                 self.end_headers()
-                return
-            self.path = "/" + self.path[len(base):]
-            super().do_GET()
+                return None
+            return super().send_head()
+
+        def translate_path(self, path: str) -> str:
+            return super().translate_path("/" + path.removeprefix(base))
+
+        def send_error(self, code, message=None, explain=None):
+            if code != 404 or not (out / "404.html").is_file():
+                return super().send_error(code, message, explain)
+            body = (out / "404.html").read_bytes()
+            self.send_response(404)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
 
         def end_headers(self) -> None:
             self.send_header("Cache-Control", "no-store")

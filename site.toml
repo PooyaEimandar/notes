@@ -8,7 +8,7 @@ description = "Notes by Pooya Eimandar on Rust, WebGPU, Unreal Engine, game engi
 site_name = "Pooya Eimandar"
 author = "Pooya Eimandar"
 email = "mail@pooya.ai"
-wordmark = "Stay Hungry, Stay Foolish"
+wordmark = "Pooya’s Notes"
 
 # The site is served from https://pooya.ai/notes/ by GitHub Pages.
 origin = "https://pooya.ai"
@@ -21,8 +21,12 @@ branch = "main"
 # Shown when a page without a cover of its own is shared: a 1200x630 card that
 # the personal-site repository publishes.
 social_image = "https://pooya.ai/assets/images/social.png"
+social_image_width = 1200
+social_image_height = 630
+social_image_alt = "Pooya Eimandar, technology entrepreneur and graphics engineer"
 same_as = [
   "https://github.com/PooyaEimandar",
+  "https://www.linkedin.com/in/pooyaeimandar/",
   "https://www.youtube.com/channel/UC5XZoDB5YHd07WSWeMAYyZQ",
 ]
 
@@ -64,3 +68,21 @@ href = "mailto:mail@pooya.ai"
 # of its own. Persian is laid out right to left.
 [language_tags]
 "پارسی" = "fa"
+
+[tag_descriptions]
+rust = "How I use Rust to build graphics demos, a private AI runtime, a self-custody wallet and a multiplayer gateway for Unreal Engine."
+webgpu = "My WebGPU experiments in the browser, from water simulation and 3D graphics to running Unreal Engine 5 with WebAssembly."
+wasm = "What I learned using WebAssembly to run Rust and Unreal Engine in the browser, including threading, networking and rendering."
+
+# Short labels for crowded areas of the map, keyed by note slug. The
+# preview, list, article and accessible label always use the full title.
+[map_labels]
+pr3 = "PR3"
+ainu-capital-dev-journey = "AINU Capital"
+webgpu-fluid-simulation = "Fluid"
+unreal-engine5-jspi-thread-exit = "Emscripten"
+unreal-engine5-webgpu-and-web-browser = "Browser"
+unreal-engine5-webgpu-and-networking = "Multiplayer"
+unreal-engine5-in-the-browser = "Unreal Engine"
+my-webgpu-examples = "WebGPU"
+from-dos-to-narnia = "DOS"

@@ -3,13 +3,13 @@ title: Building PR3, a personal AI inspired by OpenJarvis
 date: 2026-11-29
 tags: [c, rust, ai]
 image: asset/pr3.jpg
-image_alt: PR3 answering Who are you question.
-summary: I built a private AI runtime for my phone and computer.
+image_alt: PR3 answering the question “Who are you?”
+summary: I built PR3 to run a private AI assistant on my phone and computer. Here’s how I compared its Rust and C versions on the same machine.
 ---
 
 [PR3](https://github.com/PooyaEimandar/pr3) is a privacy-first personal AI runtime, inspired by [OpenJarvis](https://github.com/open-jarvis/OpenJarvis)’s modular architecture, I developed PR3 independently in Rust, with privacy and security at its core. PR3 stands for Portable Private Personal Intelligence. The P comes from my name, and the three Rs represent the names of my wife, my son, and our dog. PR3 runs a local model, keeps memory on the user's own devices, and lets an agent act only through a deterministic trusted path. 
 
-![PR3 demo](https://raw.githubusercontent.com/PooyaEimandar/PR3/main/pr3.gif)
+<img src="https://raw.githubusercontent.com/PooyaEimandar/PR3/main/pr3.gif" alt="PR3 personal AI assistant demo" width="464" height="910" loading="lazy" decoding="async">
 
 The first working version had a small Rust core, a Tauri app and a local Qwen model running through llama.cpp. The model could ask to use a tool. The core checked the request, and the host did the work. That division became visible in the chat window when I added web research. I can turn Web on for a question or restrict it to a particular site. With Web enabled, the search provider gets the topic I submitted. Keywords the model comes up with to search my local documents stay on my device.
 

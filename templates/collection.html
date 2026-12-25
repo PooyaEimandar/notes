@@ -1,18 +1,18 @@
   <main id="content" class="page">
     <div class="page-inner">
       <header class="page-header">
-        <p class="eyebrow">Tag</p>
-        <h1 dir="auto" style="color:{{ colour }}">#{{ tag }}</h1>
+        <p class="eyebrow">{{ section }}</p>
+        <h1 dir="auto" style="color:{{ colour }}">{{ heading }}</h1>
         <p>{{ count_label }}</p>
         <div class="note-actions">
           <a class="btn" href="{{ base }}?view=list">All notes</a>
-          <a class="btn" href="{{ base }}?tag={{ tag }}">Show in 3D</a>
+          <a class="btn" href="{{ map_url }}">Show on map</a>
         </div>
       </header>
 
       <div class="tag-notes">
 {{ items }}
       </div>
-      {{ more }}
+      {{ pages }}
     </div>
   </main>

@@ -21,7 +21,7 @@ The same Rust host serves the WebAssembly, JavaScript and game assets, including
 
 Choosing two browser transports meant accepting two different behaviors. WebTransport datagrams support unreliable delivery, which fits Unreal's packet-based networking. WebSocket delivers messages reliably and in order, so packet loss can hold up later gameplay messages. I kept secure WebSocket as a fallback during connection establishment and tested both paths separately. Changing transport during an established game still requires reconnecting.
 
-<iframe width="560" height="315" src="https://www.youtube.com/embed/6WJdi4Iynrc?si=p_RnNxuOrA11jNj-" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+<iframe width="560" height="315" src="https://www.youtube.com/embed/6WJdi4Iynrc?si=p_RnNxuOrA11jNj-" title="Unreal Engine 5, WebGPU and multiplayer" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen loading="lazy"></iframe>
 
 For the visible demo, I copied Epic's official Third Person template and kept its map, character, animations and input mappings. A packaged macOS client rendered through Metal, while Chrome clients ran the game locally through WebAssembly and WebGPU. Opening more tabs brought more players into the shared world.
 

@@ -24,5 +24,5 @@ The examples run in the browser at [pooya.ai/webgpu](https://pooya.ai/webgpu/), 
 By the way, if you are looking for Vulkan tutorials, check out my [Vulkan from Zero to Hero](https://www.youtube.com/watch?v=rdapoaS-oIM) series, which you can watch as a playlist on my [YouTube channel](https://www.youtube.com/channel/UC5XZoDB5YHd07WSWeMAYyZQ).
 
 <div class="video">
-<iframe width="560" height="315" src="https://www.youtube.com/embed/rdapoaS-oIM?si=jQ2K92TI3gqEYF1T" title="Vulkan from Zero to Hero: Welcome" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen loading="lazy"></iframe>
+<iframe width="560" height="315" src="https://www.youtube.com/embed/rdapoaS-oIM?si=jQ2K92TI3gqEYF1T" title="Vulkan from Zero to Hero: Welcome" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen loading="lazy"></iframe>
 </div>

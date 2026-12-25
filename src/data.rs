@@ -94,8 +94,8 @@ impl SceneData {
         let centroid = reader.vec3()?;
         let radius = reader.f32()?;
         let floor = reader.f32()?;
-        if !centroid.is_finite() || !radius.is_finite() || !floor.is_finite() {
-            return Err("the scene file's bounds are not finite numbers".to_owned());
+        if !centroid.is_finite() || !radius.is_finite() || radius < 0.0 || !floor.is_finite() {
+            return Err("invalid scene bounds".to_owned());
         }
 
         // The counts decide how much is allocated, so check that the file
@@ -119,7 +119,11 @@ impl SceneData {
 
         let mut positions = Vec::with_capacity(note_count);
         for _ in 0..note_count {
-            positions.push(reader.vec3()?);
+            let position = reader.vec3()?;
+            if !position.is_finite() {
+                return Err("invalid note position".to_owned());
+            }
+            positions.push(position);
         }
 
         let mut colors = Vec::with_capacity(note_count);
@@ -232,6 +236,15 @@ mod tests {
         for at in [20, 32] {
             let mut bytes = sample();
             bytes[at..at + 4].copy_from_slice(&f32::INFINITY.to_le_bytes());
+            assert!(SceneData::parse(&bytes).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_geometry() {
+        for (at, value) in [(32, -1.0_f32), (48, f32::NAN), (60, f32::NEG_INFINITY)] {
+            let mut bytes = sample();
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
             assert!(SceneData::parse(&bytes).is_err());
         }
     }

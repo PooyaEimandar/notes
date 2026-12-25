@@ -60,15 +60,23 @@ Then:
 
 ```bash
 .venv/bin/python build.py
+.venv/bin/python -m unittest discover -s tests
 .venv/bin/python build.py serve
 ```
 
 The site is written to `_site/` and served at <http://localhost:8000/notes/>.
+The builder stages each release before replacing the previous output. A custom
+`--out` must be empty, new, or a previous notes build.
+
+The tests check the generated HTML, internal links, article metadata, sitemap,
+cover dimensions and Atom feed. They also check that archive and topic pages
+link to older notes without JavaScript. The sitemap lists indexable pages
+and their covers. Topic pages below `tag_index_min_notes` stay out of it.
 
 | Option          | Effect                                         |
 | --------------- | ---------------------------------------------- |
 | `--debug`       | Builds the scene faster, without optimisation. |
-| `--skip-wasm`   | Leaves the scene out. The list still works.    |
+| `--skip-wasm`   | Uses the interactive 2D map without WebGPU.   |
 | `--skip-search` | Leaves the search index out.                   |
 | `--drafts`      | Includes notes marked `draft: true`.           |
 

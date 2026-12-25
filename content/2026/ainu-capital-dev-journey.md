@@ -4,7 +4,7 @@ date: 2026-11-18
 tags: [rust, wasm, crypto, security]
 image: asset/ainu-capital-dev-journey.jpg
 image_alt: The AINU Capital landing page, which displays market forecasts and prediction accuracy.
-summary: AINU Capital keeps every wallet decision in one Rust core that runs in the browser and in native apps, behind serverless workers, which are based on Rust too. These are the problems I ran into and how I solved them.
+summary: How I built AINU Capital’s self-custody wallet with one Rust core for the browser and native apps, WebAssembly and serverless workers.
 ---
 
 [AINU Capital](https://capital.ainu.ae) is a crypto market product with a self-custody wallet. Live prices and forecasts on one side, and a wallet whose keys only its owner holds on the other. AINU keeps no private key and no encrypted copy of one.

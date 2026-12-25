@@ -1,10 +1,9 @@
-// The notes page: search, tag filters, the timeline list, and the bridge to
-// the WebGPU scene (src/lib.rs). The list works on its own; the scene is added
-// when the browser supports WebGPU.
+// The static archive works on its own. Load the map renderers only for Split or Map.
 
-export { };
+import type { FlatMap } from "./flat-map.js";
 
 interface TagInfo {
+  label: string;
   name: string;
   color: string;
   count: number;
@@ -12,6 +11,8 @@ interface TagInfo {
 
 interface Manifest {
   build: string;
+  webgpu: boolean;
+  search: boolean;
   /** How many data/slugs files there are. */
   slugBuckets: number;
   count: number;
@@ -20,19 +21,9 @@ interface Manifest {
   tags: TagInfo[];
 }
 
-/**
- * A cover: address prefix, widths, the original size, and the formats it comes
- * in. The build rendered it at those widths, or, when the widths are empty, it
- * lives on another site in one size as `<address>.<format>`.
- */
+// build_data in build.py writes the image base URL, available widths, original dimensions and formats.
 type RenderedCover = [string, number[], number, number, string[]];
-
-/**
- * One row of data/notes/<chunk>.json: slug, title, date, tags, summary,
- * language, cover, and the cover's alt text. The cover is a RenderedCover, the
- * address of a picture elsewhere, or an empty string for none.
- */
-type NoteRow = [string, string, string, number[], string, string, RenderedCover | string, string];
+type NoteRow = [string, string, string, number[], string, string, RenderedCover | string, string, number, string];
 
 interface Note {
   id: number;
@@ -44,6 +35,8 @@ interface Note {
   lang: string;
   cover: RenderedCover | string;
   coverAlt: string;
+  minutes: number;
+  mapLabel: string;
 }
 
 interface SceneBindings {
@@ -54,7 +47,6 @@ interface SceneBindings {
   select(id: number): void;
   set_reduced_motion(reduced: boolean): void;
   set_paused(paused: boolean): void;
-  set_insets(top: number, right: number, bottom: number, left: number): void;
   labels(): Float32Array;
 }
 
@@ -68,28 +60,17 @@ interface Pagefind {
   search(term: string): Promise<{ results: SearchResult[] }>;
 }
 
-type View = "list" | "3d";
+type View = "list" | "split" | "map";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
   "October", "November", "December"];
-const LIST_BATCH = 20;
+const INITIAL_NOTES = 4;
 const SEARCH_DELAY_MS = 180;
-/**
- * How long the page waits on the scene before it shows the list instead. The
- * scene keeps loading, and the switch to 3D appears once it is ready.
- */
-const SCENE_PATIENCE_MS = 15000;
 /** How long the renderer has, once its files are in, to start and read the scene. */
 const SCENE_TIMEOUT_MS = 15000;
 /** A chunk of notes that failed to load is not asked for again sooner than this. */
 const CHUNK_RETRY_MS = 5000;
-/** A lost GPU reloads the page at most once in this long. */
-const LOST_RELOAD_MS = 60000;
-const LOST_RELOAD_KEY = "notes:lost-reload";
-/** Set on <html> by the script in the page's head; see build.py. */
-const WAITING_FOR_SCENE = "waiting-for-scene";
 const LABEL_STRIDE = 5;
-const NO_TAG = 0xffff;
 const TAGS_PER_NOTE = 5;
 const INDEX_HEADER_BYTES = 12;
 const INDEX_RECORD_BYTES = 4 + TAGS_PER_NOTE * 2;
@@ -109,23 +90,32 @@ function element<T extends HTMLElement>(id: string): T {
 const searchForm = element<HTMLFormElement>("search");
 const searchInput = element<HTMLInputElement>("search-input");
 const searchStatus = element<HTMLElement>("search-status");
-const viewSwitch = element<HTMLButtonElement>("view-switch");
+const viewSwitch = document.querySelector<HTMLElement>(".view-switch")!;
+const topics = element<HTMLButtonElement>("topics");
+const clear = element<HTMLButtonElement>("clear");
+const mapPanel = element<HTMLElement>("map-panel");
+const flatCanvas = element<HTMLCanvasElement>("flat-map");
+const mapStatus = element<HTMLElement>("scene-status");
+const expand = element<HTMLButtonElement>("expand-map");
+const previous = element<HTMLButtonElement>("previous");
+const next = element<HTMLButtonElement>("next");
 const tagBar = element<HTMLElement>("tag-bar");
 const sceneMount = element<HTMLElement>("scene");
 const labelLayer = element<HTMLElement>("scene-labels");
 const preview = element<HTMLElement>("preview");
+const previewCover = element<HTMLAnchorElement>("preview-cover");
 const timeline = element<HTMLElement>("timeline");
 const listSummary = element<HTMLElement>("list-summary");
 const listItems = element<HTMLElement>("list-items");
-const listMore = element<HTMLElement>("list-more");
-const toolbar = document.querySelector<HTMLElement>(".toolbar")!;
-const siteFooter = document.querySelector<HTMLElement>(".site-footer")!;
-
+const listMore = element<HTMLButtonElement>("list-more");
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-const narrowScreen = window.matchMedia("(max-width: 620px)");
+const narrowScreen = window.matchMedia("(max-width: 759px)");
 
 let manifest: Manifest;
 let view: View = "list";
+let requested: View | null = null;
+let expanded = false;
+let flat: FlatMap | null = null;
 let scene: SceneBindings | null = null;
 let query = "";
 const activeTags = new Set<number>();
@@ -170,7 +160,7 @@ function loadChunk(chunk: number): Promise<Note[]> {
       return Promise.reject(new Error(`data/notes/${chunk}.json failed a moment ago`));
     }
     pending = fetchJson<NoteRow[]>(`data/notes/${chunk}.json`).then((rows) =>
-      rows.map(([slug, title, date, tags, summary, lang, cover, coverAlt], offset) => ({
+      rows.map(([slug, title, date, tags, summary, lang, cover, coverAlt, minutes, mapLabel], offset) => ({
         id: chunk * manifest.chunk + offset,
         slug,
         title,
@@ -180,6 +170,8 @@ function loadChunk(chunk: number): Promise<Note[]> {
         lang,
         cover,
         coverAlt,
+        minutes,
+        mapLabel,
       })),
     );
     pending.catch(() => {
@@ -226,7 +218,7 @@ async function findNote(wanted: string): Promise<number> {
   try {
     const bucket = slugBucket(wanted, Math.max(1, manifest.slugBuckets));
     const slugs = await fetchJson<Record<string, number>>(`data/slugs/${bucket}.json`);
-    return slugs[wanted] ?? -1;
+    return Object.hasOwn(slugs, wanted) ? slugs[wanted]! : -1;
   } catch (error) {
     console.error(error);
     return -1;
@@ -240,6 +232,10 @@ function loadTagIndex(): Promise<Uint16Array> {
   tagIndex ??= fetchBytes("data/index.bin").then((buffer) => {
     const data = new DataView(buffer);
     const count = data.getUint32(8, true);
+    if (data.getUint32(0) !== 0x504e4958 || data.getUint32(4, true) !== 1 ||
+        count !== manifest.count || buffer.byteLength !== INDEX_HEADER_BYTES + count * INDEX_RECORD_BYTES) {
+      throw new Error("The tag index does not match this archive");
+    }
     const tags = new Uint16Array(count * TAGS_PER_NOTE);
     for (let note = 0; note < count; note++) {
       const record = INDEX_HEADER_BYTES + note * INDEX_RECORD_BYTES;
@@ -248,6 +244,9 @@ function loadTagIndex(): Promise<Uint16Array> {
       }
     }
     return tags;
+  }).catch(error => {
+    tagIndex = null;
+    throw error;
   });
   return tagIndex;
 }
@@ -268,7 +267,7 @@ let searchEngine: Promise<{ pagefind: Pagefind; ids: Record<string, number> }> |
 function loadSearch(): Promise<{ pagefind: Pagefind; ids: Record<string, number> }> {
   searchEngine ??= (async () => {
     const [pagefind, ids] = await Promise.all([
-      import(`${base}pagefind/pagefind.js`) as Promise<Pagefind>,
+      import(asset("pagefind/pagefind.js")) as Promise<Pagefind>,
       fetchJson<Record<string, number>>("data/search-map.json"),
     ]);
     await pagefind.init();
@@ -283,6 +282,7 @@ function loadSearch(): Promise<{ pagefind: Pagefind; ids: Record<string, number>
 // ---------------------------------------------------------------- filters
 
 let filterRun = 0;
+let filterFailed = false;
 
 async function applyFilters(): Promise<void> {
   const run = ++filterRun;
@@ -319,7 +319,8 @@ async function applyFilters(): Promise<void> {
   } catch (error) {
     console.error(error);
     if (run === filterRun) {
-      searchStatus.textContent = "Search is unavailable";
+      filterFailed = true;
+      showStatus();
     }
     return;
   }
@@ -327,62 +328,53 @@ async function applyFilters(): Promise<void> {
     return;
   }
 
+  filterFailed = false;
   matches = found ? Uint32Array.from(found).sort().reverse() : null;
   excerpts = results;
-  if (scene) {
-    if (matches) {
-      scene.set_matches(matches);
-    } else {
-      scene.clear_matches();
-    }
-  }
-  if (selected >= 0 && matches && !matches.includes(selected)) {
-    closePreview();
-  }
+  syncMatches();
   showStatus();
-  renderList();
+  void renderList();
+  if (view !== "list") {
+    choose(listLength() ? listNote(0) : -1, listLength() === 1);
+    updateAnimation();
+  }
   rememberInAddress();
 }
 
 function showStatus(): void {
-  const total = manifest.count;
-  const plural = total === 1 ? "" : "s";
-  if (!matches) {
-    searchStatus.textContent = "";
-    listSummary.textContent = `${total} note${plural}, newest first`;
-  } else if (matches.length === 0) {
-    searchStatus.textContent = `0 / ${total}`;
-    listSummary.textContent = "No notes match. Try a different word or clear a tag.";
-  } else {
-    searchStatus.textContent = `${matches.length} / ${total}`;
-    listSummary.textContent = `${matches.length} of ${total} note${plural} match`;
-  }
+  const count = listLength();
+  const tags = [...activeTags].map(tag => manifest.tags[tag]!.label);
+  listSummary.textContent = filterFailed ? "Showing previous results" :
+    `${count} note${count === 1 ? "" : "s"} · ${tags.join(" + ") || "Newest first"}`;
+  searchStatus.textContent = filterFailed ? "Search is unavailable. Clear the filters or try again." :
+    count ? "" : "No matches. Try another word or clear the filters.";
+  clear.hidden = !query && !tags.length;
+  element("topic-count").textContent = tags.length ? String(tags.length) : "";
+  mapPanel.hidden = view === "list" || !count;
 }
 
 function rememberInAddress(): void {
   const parameters = new URLSearchParams();
-  if (query) {
-    parameters.set("q", query);
-  }
-  for (const tag of activeTags) {
-    const info = manifest.tags[tag];
-    if (info) {
-      parameters.append("tag", info.name);
-    }
-  }
-  if (view === "list" && scene) {
-    parameters.set("view", "list");
+  if (query) parameters.set("q", query);
+  for (const tag of activeTags) parameters.append("tag", manifest.tags[tag]!.name);
+  if (requested) parameters.set("view", requested);
+  if (view === "map" && focused && selected >= 0 && loadedNotes.has(selected)) {
+    parameters.set("note", loadedNotes.get(selected)!.slug);
   }
   const text = parameters.toString();
-  history.replaceState(null, "", text ? `${base}?${text}` : base);
+  const url = text ? `${base}?${text}` : base;
+  // Hovering a row should never update browser history.
+  const current = view === "map" || focused ? selected : -1;
+  if (location.pathname + location.search === url && history.state?.expanded === expanded &&
+      history.state?.selected === current) return;
+  history.replaceState({ expanded, selected: current }, "", url + location.hash);
 }
 
 // ------------------------------------------------------------------- list
 
 let listRun = 0;
 let rendered = 0;
-let lastYear = "";
-let listBusy = false;
+let retryAppend: boolean | null = null;
 
 function listLength(): number {
   return matches ? matches.length : manifest.count;
@@ -392,42 +384,6 @@ function listNote(position: number): number {
   return matches ? matches[position]! : manifest.count - 1 - position;
 }
 
-function tagLink(tag: number): HTMLAnchorElement | null {
-  const info = manifest.tags[tag];
-  if (!info) {
-    return null;
-  }
-  const link = document.createElement("a");
-  link.className = "tag";
-  link.dir = "auto";
-  link.href = `${base}tags/${encodeURIComponent(info.name)}/`;
-  link.style.setProperty("--tag", info.color);
-  link.textContent = `#${info.name}`;
-  return link;
-}
-
-function tagList(note: Note): HTMLUListElement | null {
-  if (note.tags.length === 0) {
-    return null;
-  }
-  const list = document.createElement("ul");
-  list.className = "note-tags";
-  list.setAttribute("aria-label", "Tags");
-  for (const tag of note.tags) {
-    const link = tagLink(tag);
-    if (link) {
-      const item = document.createElement("li");
-      item.append(link);
-      list.append(item);
-    }
-  }
-  return list;
-}
-
-/**
- * Lets the browser lay a title or summary out in its own direction, so a
- * Persian note reads right to left among English ones.
- */
 function inItsLanguage<T extends HTMLElement>(target: T, note: Note): T {
   target.dir = "auto";
   if (note.lang !== "en") {
@@ -436,75 +392,37 @@ function inItsLanguage<T extends HTMLElement>(target: T, note: Note): T {
   return target;
 }
 
-const COVER_TYPES: Record<string, string> = { webp: "image/webp", jpg: "image/jpeg" };
-
-/** The note's cover as the build.py `cover` function writes it, or null. */
-function cover(note: Note, className: string, sizes: string): HTMLElement | null {
-  if (!note.cover) {
-    return null;
-  }
-  const image = document.createElement("img");
-  image.className = className;
-  image.alt = note.coverAlt;
-  image.loading = "lazy";
-  image.decoding = "async";
-  if (typeof note.cover === "string") {
-    image.src = note.cover;
-    return image;
-  }
-  const [address, widths, width, height, formats] = note.cover;
-  const remote = widths.length === 0;
-  const file = (extension: string, w: number) => (remote ? `${address}.${extension}` : `${address}-${w}.${extension}`);
-  const srcset = (extension: string) =>
-    remote ? file(extension, 0) : widths.map((w) => `${file(extension, w)} ${w}w`).join(", ");
-  const fallback = formats.includes("jpg") ? "jpg" : formats[formats.length - 1]!;
-  const picture = document.createElement("picture");
-  for (const extension of formats) {
-    if (extension === fallback) {
-      continue;
-    }
-    const source = document.createElement("source");
-    source.type = COVER_TYPES[extension] ?? "";
-    source.srcset = srcset(extension);
-    if (!remote) {
-      source.sizes = sizes;
-    }
-    picture.append(source);
-  }
-  image.src = file(fallback, widths[widths.length - 1] ?? 0);
-  image.srcset = srcset(fallback);
-  if (!remote) {
-    image.sizes = sizes;
-  }
-  if (width && height) {
-    image.width = width;
-    image.height = height;
-  }
-  picture.append(image);
-  return picture;
-}
-
 function shortDate(date: string): string {
   const [, month, day] = date.split("-").map(Number);
   return `${MONTHS[(month ?? 1) - 1]!.slice(0, 3)} ${day}`;
 }
 
-function longDate(date: string): string {
-  const [year, month, day] = date.split("-").map(Number);
-  return `${MONTHS[(month ?? 1) - 1]} ${day}, ${year}`;
+function byline(note: Note): HTMLElement {
+  const line = document.createElement("div");
+  line.className = "byline";
+  const tags = note.tags.slice(0, 2).map(id => manifest.tags[id]!);
+  line.style.setProperty("--tag", tags[0]?.color ?? manifest.defaultColor);
+  const time = document.createElement("time");
+  time.dateTime = note.date;
+  time.textContent = shortDate(note.date) + ", " + note.date.slice(0, 4);
+  const dot = document.createElement("span");
+  dot.textContent = "·";
+  line.append(time, dot, note.minutes + " min");
+  if (tags.length) {
+    const names = document.createElement("bdi");
+    names.textContent = tags.map(tag => tag.label).join(" / ");
+    line.append(dot.cloneNode(true), names);
+  }
+  return line;
 }
 
 function noteItem(note: Note): HTMLElement {
-  const address = `${base}${note.slug}/`;
+  const address = `${base}${encodeURIComponent(note.slug)}/`;
   const item = document.createElement("article");
   item.className = "note-item";
   item.dataset.id = String(note.id);
 
-  const time = document.createElement("time");
-  time.dateTime = note.date;
-  time.textContent = shortDate(note.date);
-
-  const heading = inItsLanguage(document.createElement("h3"), note);
+  const heading = inItsLanguage(document.createElement("h2"), note);
   const title = document.createElement("a");
   title.href = address;
   title.textContent = note.title;
@@ -519,366 +437,293 @@ function noteItem(note: Note): HTMLElement {
       if (summary.isConnected && data.excerpt) {
         summary.innerHTML = data.excerpt;
       }
-    });
+    }).catch(() => { /* Keep the original summary if the excerpt is unavailable. */ });
   }
 
-  const actions = document.createElement("div");
-  actions.className = "note-actions";
-  const read = document.createElement("a");
-  read.className = "btn";
-  read.href = address;
-  read.textContent = "Read more";
-  read.setAttribute("aria-label", `Read more: ${note.title}`);
-  const locate = document.createElement("button");
-  locate.className = "btn";
-  locate.type = "button";
-  locate.dataset.locate = String(note.id);
-  locate.textContent = "Locate in 3D";
-  locate.hidden = !scene;
-  actions.append(read, locate);
-
-  const body = document.createElement("div");
-  body.append(heading);
-  const picture = cover(note, "note-cover", "(max-width: 620px) calc(100vw - 2rem), 16rem");
-  if (picture) {
-    // The summary on the left, the cover on the right.
-    const media = document.createElement("div");
-    media.className = "note-media";
-    media.append(summary, picture);
-    body.append(media);
-  } else {
-    body.append(summary);
-  }
-  const tags = tagList(note);
-  if (tags) {
-    body.append(tags);
-  }
-  body.append(actions);
-  item.append(time, body);
+  item.append(byline(note), heading, summary);
   return item;
 }
 
-async function renderMore(): Promise<void> {
-  if (listBusy || rendered >= listLength()) {
-    return;
+function updateRows(): void {
+  const total = listLength();
+  const initial = Math.min(INITIAL_NOTES, manifest.chunk);
+  for (const [position, item] of listItems.querySelectorAll<HTMLElement>(".note-item").entries()) {
+    item.hidden = !expanded && position >= initial;
+    item.classList.toggle("is-current", view === "split" && selected === Number(item.dataset.id));
   }
-  listBusy = true;
-  const run = listRun;
-  let failed = false;
-  listMore.textContent = "Loading more notes…";
+  listMore.hidden = total <= initial;
+  listMore.textContent = !expanded && total <= manifest.chunk ? `Show all ${total} notes ↓`
+    : rendered < total ? "Show more notes ↓" : "Show fewer notes ↑";
+}
+
+// Keep prerendered rows until their replacements are ready. A slow query
+// must never overwrite a newer list or change the number of visible results.
+async function renderList(append = false): Promise<void> {
+  const run = ++listRun;
+  retryAppend = null;
+  const start = append ? rendered : 0;
+  const end = Math.min(listLength(), start + manifest.chunk);
+  listMore.disabled = true;
   try {
-    const end = Math.min(rendered + LIST_BATCH, listLength());
-    const ids: number[] = [];
-    for (let position = rendered; position < end; position++) {
-      ids.push(listNote(position));
-    }
+    const ids = Array.from({ length: end - start }, (_, i) => listNote(start + i));
     const notes = await Promise.all(ids.map(loadNote));
-    if (run !== listRun) {
-      return;
-    }
-    const fragment = document.createDocumentFragment();
-    for (const note of notes) {
-      if (!note) {
-        continue;
-      }
-      const year = note.date.slice(0, 4);
-      if (year !== lastYear) {
-        lastYear = year;
-        const divider = document.createElement("div");
-        divider.className = "year-divider";
-        divider.setAttribute("role", "heading");
-        divider.setAttribute("aria-level", "2");
-        divider.textContent = year;
-        fragment.append(divider);
-      }
-      fragment.append(noteItem(note));
-    }
-    listItems.append(fragment);
+    if (run !== listRun) return;
+    if (!append) listItems.replaceChildren();
+    for (const note of notes) if (note) listItems.append(noteItem(note));
     rendered = end;
-  } catch (error) {
-    console.error(error);
-    failed = true;
+    updateRows();
+  } catch {
+    if (run !== listRun) return;
+    searchStatus.textContent = "Could not load notes. Check your connection and try again.";
+    listMore.hidden = false;
+    listMore.textContent = "Retry";
+    retryAppend = append;
+    rendered = start;
   } finally {
-    listBusy = false;
-    if (run !== listRun) {
-      void renderMore();
-    } else if (failed) {
-      // Do not try again straight away: with the network down that would
-      // repeat without pause. The next scroll tries again.
-      listMore.textContent = "Could not load more notes. Scroll to try again.";
-    } else {
-      listMore.textContent = rendered >= listLength() && rendered > LIST_BATCH ? "End of timeline" : "";
-      // Keep going while the end of the list is still on screen.
-      if (view === "list" && rendered < listLength() && nearEndOfList()) {
-        void renderMore();
-      }
-    }
+    if (run === listRun) listMore.disabled = false;
   }
 }
 
-function nearEndOfList(): boolean {
-  return listMore.getBoundingClientRect().top < window.innerHeight + 600;
+function showTopics(open: boolean): void {
+  tagBar.hidden = !open;
+  topics.setAttribute("aria-expanded", String(open));
 }
-
-function renderList(): void {
-  listRun++;
-  rendered = 0;
-  lastYear = "";
-  listItems.textContent = "";
-  listMore.textContent = "";
-  void renderMore();
-}
-
-/** The newest notes are already in the page; carry on from the last of them. */
-function adoptPrerenderedList(): void {
-  const items = listItems.querySelectorAll<HTMLElement>(".note-item");
-  rendered = items.length;
-  const last = items[items.length - 1]?.querySelector("time");
-  lastYear = last?.dateTime.slice(0, 4) ?? "";
-}
-
-// ------------------------------------------------------------------- tags
 
 function setTag(tag: number, active: boolean): void {
-  if (active) {
-    activeTags.add(tag);
-  } else {
-    activeTags.delete(tag);
-  }
+  if (active) activeTags.add(tag);
+  else activeTags.delete(tag);
   let chip = tagBar.querySelector<HTMLElement>(`[data-tag="${tag}"]`);
   if (!chip && active) {
-    // A tag from the address that is too rare to be in the bar.
-    const link = tagLink(tag);
-    if (link) {
-      link.dataset.tag = String(tag);
-      link.setAttribute("role", "button");
-      tagBar.prepend(link);
-      chip = link;
-    }
+    chip = document.createElement("button");
+    chip.className = "tag";
+    chip.dataset.tag = String(tag);
+    chip.textContent = manifest.tags[tag]!.label;
+    tagBar.prepend(chip);
   }
   chip?.setAttribute("aria-pressed", String(active));
-  tagBar.classList.toggle("is-filtering", activeTags.size > 0);
 }
 
-// ---------------------------------------------------------------- preview
+// ------------------------------------------------------------ note preview
 
-/** Empties the preview, keeping keyboard focus on something still on screen. */
-function hidePreview(): void {
-  const hadFocus = preview.contains(document.activeElement);
-  selected = -1;
-  preview.hidden = true;
-  preview.textContent = "";
-  if (hadFocus && !viewSwitch.hidden) {
-    viewSwitch.focus();
-  }
-  updateInsets();
-}
+const COVER_TYPES: Record<string, string> = { webp: "image/webp", jpg: "image/jpeg" };
 
-function closePreview(): void {
-  if (selected < 0 && preview.hidden) {
+function showCover(note: Note, address: string): void {
+  if (previewCover.getAttribute("href") === address) return;
+  previewCover.replaceChildren();
+  previewCover.href = address;
+  previewCover.hidden = !note.cover;
+  if (!note.cover) return;
+
+  previewCover.setAttribute("aria-label", "Open " + note.title);
+  const image = document.createElement("img");
+  image.alt = note.coverAlt;
+  image.loading = "lazy";
+  image.decoding = "async";
+  image.onerror = () => {
+    if (previewCover.contains(image)) previewCover.hidden = true;
+  };
+  if (typeof note.cover === "string") {
+    image.src = note.cover;
+    previewCover.append(image);
     return;
   }
-  hidePreview();
-  scene?.select(-1);
+
+  const [url, widths, width, height, formats] = note.cover;
+  // Remote covers have one file per format. Local covers have several sizes.
+  const srcset = (ext: string) => widths.length
+    ? widths.map(w => `${url}-${w}.${ext} ${w}w`).join(", ")
+    : `${url}.${ext}`;
+  const fallback = formats.includes("jpg") ? "jpg" : formats[formats.length - 1]!;
+  const picture = document.createElement("picture");
+  if (widths.length) image.sizes = "min(28vw, 15rem)";
+  for (const ext of formats) {
+    if (ext === fallback) continue;
+    const source = document.createElement("source");
+    source.type = COVER_TYPES[ext] ?? "";
+    if (widths.length) source.sizes = image.sizes;
+    source.srcset = srcset(ext);
+    picture.append(source);
+  }
+  if (width && height) {
+    image.width = width;
+    image.height = height;
+    // Reserve the thumbnail's space while the browser fetches the image.
+    image.style.setProperty("--cover-ratio", String(width / height));
+  }
+  if (widths.length) image.srcset = srcset(fallback);
+  image.src = widths.length ? `${url}-${widths[0]}.${fallback}` : `${url}.${fallback}`;
+  picture.append(image);
+  previewCover.append(picture);
 }
 
-async function openPreview(id: number): Promise<void> {
+let focused = false;
+function choose(id: number, focus = false, fromScene = false): void {
   selected = id;
-  const note = await loadNote(id).catch(() => undefined);
-  if (!note || selected !== id) {
+  if (!fromScene && (focused || focus)) scene?.select(focus ? id : -1);
+  focused = focus && id >= 0;
+  const old = listItems.querySelector(".is-current");
+  old?.classList.remove("is-current");
+  if (view === "split" && id >= 0) listItems.querySelector(`[data-id="${id}"]`)?.classList.add("is-current");
+  if (!scene) drawFlat();
+  if (id < 0) {
+    if (preview.contains(document.activeElement)) {
+      viewSwitch.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus({ preventScroll: true });
+    }
+    preview.hidden = true;
+    rememberInAddress();
     return;
   }
-  const eyebrow = document.createElement("p");
-  eyebrow.className = "eyebrow";
-  eyebrow.textContent = longDate(note.date);
-
-  const heading = inItsLanguage(document.createElement("h2"), note);
-  heading.textContent = note.title;
-
-  const summary = inItsLanguage(document.createElement("p"), note);
-  summary.textContent = note.summary;
-
-  const actions = document.createElement("div");
-  actions.className = "note-actions";
-  const read = document.createElement("a");
-  read.className = "btn";
-  read.href = `${base}${note.slug}/`;
-  read.textContent = "Read more";
-  const close = document.createElement("button");
-  close.className = "btn";
-  close.type = "button";
-  close.textContent = "Close";
-  close.addEventListener("click", closePreview);
-  actions.append(read, close);
-
-  preview.textContent = "";
-  preview.append(eyebrow, heading);
-  const picture = cover(note, "note-cover", "22rem");
-  if (picture) {
-    preview.append(picture);
-  }
-  preview.append(summary);
-  const tags = tagList(note);
-  if (tags) {
-    preview.append(tags);
-  }
-  preview.append(actions);
-  preview.hidden = false;
-  updateInsets();
+  void loadNote(id).then(note => {
+    if (!note || selected !== id) return;
+    const title = inItsLanguage(document.createElement("h2"), note);
+    title.textContent = note.title;
+    const summary = inItsLanguage(document.createElement("p"), note);
+    summary.textContent = note.summary;
+    element("preview-text").replaceChildren(byline(note), title, summary);
+    const address = base + encodeURIComponent(note.slug) + "/";
+    element<HTMLAnchorElement>("read-note").href = address;
+    showCover(note, address);
+    previous.hidden = next.hidden = listLength() < 2;
+    preview.hidden = false;
+    rememberInAddress();
+    if (!scene) drawFlat();
+  }).catch(() => {
+    if (selected === id) {
+      preview.hidden = true;
+      searchStatus.textContent = "Preview unavailable. Try the list.";
+    }
+  });
 }
 
-// ------------------------------------------------------------------ scene
-
-/** Tells the scene which part of the canvas is free of interface. */
-function updateInsets(): void {
-  if (!scene) {
+function moveSelection(direction: number): void {
+  const length = listLength();
+  if (!length) return;
+  if (selected < 0) {
+    choose(listNote(direction > 0 ? 0 : length - 1), true);
     return;
   }
-  const top = toolbar.getBoundingClientRect().bottom;
-  // The footer strip along the bottom of the scene; the phone preview sheet
-  // sits just above it.
-  const footer = view === "3d" ? siteFooter.getBoundingClientRect().height : 0;
-  root.style.setProperty("--footer-height", `${footer}px`);
-  let right = 0;
-  let bottom = footer;
-  if (!preview.hidden && view === "3d") {
-    const panel = preview.getBoundingClientRect();
-    if (narrowScreen.matches) {
-      bottom = window.innerHeight - panel.top;
-    } else {
-      right = window.innerWidth - panel.left;
+  const index = matches ? matches.indexOf(selected) : manifest.count - 1 - selected;
+  choose(listNote((index + length + direction) % length), true);
+}
+
+// ------------------------------------------------------------- map labels
+
+interface Marker { id: number; x: number; y: number; radius: number; active: boolean }
+const labels = new Map<number, HTMLButtonElement>();
+const ring = document.createElement("div");
+ring.className = "scene-ring";
+labelLayer.append(ring);
+
+function mapButton(id: number, className: string): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = className;
+  button.dataset.note = String(id);
+  button.tabIndex = -1; // The preview arrows provide stable keyboard navigation.
+  labelLayer.append(button);
+  return button;
+}
+
+function placeLabels(markers: Marker[]): void {
+  const w = sceneMount.clientWidth, h = sceneMount.clientHeight;
+  const occupied: DOMRect[] = [];
+  const shown = new Set<number>();
+  ring.hidden = true;
+
+  // The selection always gets space, including on narrow screens.
+  markers.sort((a, b) => Number(b.active) - Number(a.active) || b.id - a.id);
+  for (const { id, x, y, radius, active } of markers) {
+    if (active && ring.hidden) {
+      const size = Math.max(34, radius * 2 + 16);
+      ring.hidden = false;
+      ring.style.width = ring.style.height = size + "px";
+      ring.style.transform = `translate(${x - size / 2}px,${y - size / 2}px)`;
     }
-  }
-  scene.set_insets(top, right, bottom, 0);
-}
-
-const labels = new Map<number, HTMLElement>();
-const labelWidths = new Map<number, number>();
-const reticles: HTMLElement[] = [];
-const LABEL_HEIGHT = 22;
-/** Hidden labels kept ready for reuse. Beyond this many they are removed. */
-const LABEL_POOL = 96;
-
-function reticle(index: number): HTMLElement {
-  let found = reticles[index];
-  if (!found) {
-    found = document.createElement("div");
-    found.className = "scene-reticle";
-    found.append(...[0, 1, 2, 3].map(() => document.createElement("i")));
-    labelLayer.append(found);
-    reticles[index] = found;
-  }
-  return found;
-}
-
-function labelFor(id: number): HTMLElement | null {
-  const known = labels.get(id);
-  if (known) {
-    return known;
-  }
-  const note = loadedNotes.get(id);
-  if (!note) {
-    void loadNote(id).catch(() => undefined);
-    return null;
-  }
-  // A button, so the label can be clicked like the orb it names.
-  const label = document.createElement("button");
-  label.type = "button";
-  label.className = "scene-label";
-  label.dataset.note = String(id);
-  label.tabIndex = -1;
-  if (note.lang !== "en") {
-    label.lang = note.lang;
-  }
-  label.textContent = note.title;
-  const first = note.tags[0];
-  label.style.setProperty("--tag", (first !== undefined && first !== NO_TAG ? manifest.tags[first]?.color : undefined)
-    ?? manifest.defaultColor);
-  labelLayer.append(label);
-  labels.set(id, label);
-  labelWidths.set(id, label.offsetWidth);
-  return label;
-}
-
-function placeLabels(): void {
-  if (view === "3d" && scene) {
-    const data = scene.labels();
-    const width = window.innerWidth;
-    const top = toolbar.getBoundingClientRect().bottom;
-    const panel = preview.hidden ? null : preview.getBoundingClientRect();
-    const limit = narrowScreen.matches ? 6 : 32;
-    const placed: DOMRect[] = [];
-    const shown = new Set<number>();
-    let reticleCount = 0;
-
-    for (let at = 0; at + LABEL_STRIDE <= data.length; at += LABEL_STRIDE) {
-      const id = data[at]!;
-      const x = data[at + 1]!;
-      const y = data[at + 2]!;
-      const radius = data[at + 3]!;
-      const pinned = data[at + 4]! > 0;
-
-      if (pinned) {
-        const mark = reticle(reticleCount++);
-        mark.style.display = "";
-        mark.style.setProperty("--r", `${radius + 9}px`);
-        mark.style.transform = `translate(${x}px, ${y}px)`;
-      }
-      if (!pinned && shown.size >= limit) {
-        continue;
-      }
-      const label = labelFor(id);
-      if (!label) {
-        continue;
-      }
-      const labelWidth = labelWidths.get(id) ?? 0;
-      let left = x + radius + 16;
-      if (left + labelWidth > width - 8) {
-        left = x - radius - 16 - labelWidth;
-      }
-      let box = new DOMRect(left, y - 12 - LABEL_HEIGHT / 2, labelWidth, LABEL_HEIGHT);
-      if (panel !== null && overlaps(box, panel)) {
-        // The preview is in the way; try the other side of the orb.
-        box = new DOMRect(x - radius - 16 - labelWidth, box.top, labelWidth, LABEL_HEIGHT);
-      }
-      if (box.top < top + 4 || box.left < 4) {
-        continue;
-      }
-      const covered = panel !== null && overlaps(box, panel);
-      const crowded = placed.some((other) => overlaps(box, other));
-      if (covered || (crowded && !pinned)) {
-        continue;
-      }
-      placed.push(box);
-      shown.add(id);
-      label.classList.toggle("is-active", pinned);
-      label.style.display = "";
-      label.style.transform = `translate(${Math.round(box.left)}px, ${Math.round(box.top)}px)`;
+    if (!active && shown.size >= (w < 460 ? 4 : 6)) continue;
+    const note = loadedNotes.get(id);
+    if (!note) {
+      void loadNote(id).catch(() => undefined);
+      continue;
     }
-
-    for (const [id, label] of labels) {
-      if (shown.has(id)) {
-        continue;
-      }
-      if (labels.size > LABEL_POOL) {
-        // Moving through thousands of notes would otherwise leave a hidden
-        // label behind for every one of them.
+    const width = Math.min(w - 16, active ? 192 : 122, 14 + note.mapLabel.length * 7.4);
+    const left = Math.max(8, Math.min(w - width - 8, x - width / 2));
+    const top = active && y > 85 ? y - Math.max(43, radius + 30) : y + Math.max(16, radius + 6);
+    const box = new DOMRect(left, Math.max(40, Math.min(h - 27, top)), width, 23);
+    if (!active && (occupied.some(b => box.left < b.right && box.right > b.left &&
+      box.top < b.bottom && box.bottom > b.top) || markers.some(p => p.x > box.left - 8 && p.x < box.right + 8 &&
+      p.y > box.top - 8 && p.y < box.bottom + 8))) continue;
+    let label = labels.get(id);
+    if (!label) {
+      label = mapButton(id, "scene-label");
+      label.dir = "auto";
+      label.lang = note.lang;
+      label.setAttribute("aria-label", note.title);
+      label.textContent = note.mapLabel;
+      labels.set(id, label);
+    }
+    label.hidden = false;
+    label.classList.toggle("is-active", active);
+    label.style.width = width + "px";
+    label.style.transform = `translate(${Math.round(box.x)}px,${Math.round(box.y)}px)`;
+    shown.add(id);
+    occupied.push(box);
+  }
+  for (const [id, label] of labels) {
+    if (!shown.has(id)) {
+      label.hidden = true;
+      if (labels.size > 96) {
         label.remove();
         labels.delete(id);
-        labelWidths.delete(id);
-      } else {
-        label.style.display = "none";
       }
     }
-    for (let index = reticleCount; index < reticles.length; index++) {
-      reticles[index]!.style.display = "none";
-    }
   }
-  requestAnimationFrame(placeLabels);
 }
 
-function overlaps(a: DOMRect, b: DOMRect): boolean {
-  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+function drawFlat(): void {
+  if (!flat || scene || mapPanel.hidden) return;
+  const points = flat.draw(flatCanvas, matches, selected);
+  for (const el of labelLayer.querySelectorAll(".scene-point")) el.remove();
+  const missing = [];
+  for (const p of points) {
+    const button = mapButton(p.id, "scene-point");
+    button.style.setProperty("--star", p.color);
+    button.style.transform = `translate(${p.x - 22}px,${p.y - 22}px)`;
+    const note = loadedNotes.get(p.id);
+    button.setAttribute("aria-label", note?.title ?? "Preview note");
+    if (!note) missing.push(loadNote(p.id));
+  }
+  if (missing.length) void Promise.all(missing).then(notes => {
+    if (notes.every(Boolean)) drawFlat();
+  }).catch(() => undefined);
+  placeLabels(points.map(p => ({ ...p, radius: 5, active: p.id === selected })));
+}
+
+let frame = 0;
+let onscreen = true;
+function updateAnimation(): void {
+  if (!scene) return;
+  const paused = mapPanel.hidden || document.hidden || !onscreen;
+  scene.set_paused(paused);
+  cancelAnimationFrame(frame);
+  if (!paused) frame = requestAnimationFrame(drawLabels);
+}
+
+function drawLabels(): void {
+  if (!scene) return;
+  const data = scene.labels();
+  const markers: Marker[] = [];
+  for (let at = 0; at + LABEL_STRIDE <= data.length; at += LABEL_STRIDE) {
+    const id = data[at]!;
+    markers.push({ id, x: data[at + 1]!, y: data[at + 2]!, radius: data[at + 3]!,
+      active: id === selected || data[at + 4]! > 0 });
+  }
+  placeLabels(markers);
+  frame = requestAnimationFrame(drawLabels);
+}
+
+function syncMatches(): void {
+  if (matches) scene?.set_matches(matches);
+  else scene?.clear_matches();
 }
 
 /** Resolves when the scene sends `name`, and rejects if it sends `failure` first. */
@@ -924,269 +769,233 @@ async function hasWebGpu(): Promise<boolean> {
   }
 }
 
-/**
- * Downloads and starts the scene. The downloads take as long as the network
- * needs, which `start` does not wait for; only the renderer's own start-up is
- * timed. A scene that fails after its module started is stopped, so it does not
- * keep drawing behind the list.
- */
-async function startScene(): Promise<SceneBindings> {
-  // The renderer may start while `default` is still running, so listen first.
-  const ready = sceneEvent("notes:ready");
-  const [bindings, bytes] = await Promise.all([
-    import(`${base}pkg/pooya_notes.js?v=${build}`) as Promise<SceneBindings>,
-    fetchBytes("data/scene.bin"),
-  ]);
-  await bindings.default({ module_or_path: asset("pkg/pooya_notes_bg.wasm") });
+let mapStarted = false;
+
+function useFlatMap(): void {
+  scene?.set_paused(true);
+  scene = null;
+  sceneMount.querySelector("#webgpu-canvas")?.remove();
+  flatCanvas.hidden = false;
+  drawFlat();
+}
+
+async function startMap(): Promise<void> {
+  if (mapStarted) return;
+  mapStarted = true;
+  let bytes: ArrayBuffer;
   try {
+    const [renderer, data] = await Promise.all([
+      import(asset("assets/js/flat-map.js")) as Promise<typeof import("./flat-map.js")>,
+      fetchBytes("data/scene.bin"),
+    ]);
+    bytes = data;
+    flat = new renderer.FlatMap(bytes, manifest.count);
+    mapStatus.hidden = true;
+    drawFlat();
+  } catch {
+    mapStarted = false;
+    mapStatus.textContent = "Map unavailable. Switch to List or try again.";
+    return;
+  }
+  if (!manifest.webgpu || !await hasWebGpu()) return;
+  try {
+    const bindings = await import(asset("pkg/pooya_notes.js")) as SceneBindings;
+    const ready = sceneEvent("notes:ready");
+    await bindings.default({ module_or_path: asset("pkg/pooya_notes_bg.wasm") });
     await within(ready, SCENE_TIMEOUT_MS, "notes:ready");
     bindings.set_reduced_motion(reducedMotion.matches);
     const loaded = sceneEvent("notes:scene", "notes:failed");
     bindings.load_scene(new Uint8Array(bytes));
     await within(loaded, SCENE_TIMEOUT_MS, "notes:scene");
+    scene = bindings;
+    flatCanvas.hidden = true;
+    for (const el of labelLayer.querySelectorAll(".scene-point")) el.remove();
+    syncMatches();
+    if (focused) scene.select(selected);
+    updateAnimation();
   } catch (error) {
-    bindings.set_paused(true);
-    sceneMount.querySelector("canvas")?.remove();
-    throw error;
-  }
-  return bindings;
-}
-
-/**
- * The browser took the GPU away and the scene is gone. The list carries on. A
- * reader who was looking at the scene gets it back with a reload, but not more
- * than once a minute: a device that is lost again straight away would
- * otherwise reload the page for ever.
- */
-function sceneLost(): void {
-  if (!scene) {
-    return;
-  }
-  const wasShowing = view === "3d";
-  scene = null;
-  viewSwitch.hidden = true;
-  for (const button of listItems.querySelectorAll<HTMLElement>("[data-locate]")) {
-    button.hidden = true;
-  }
-  labelLayer.textContent = "";
-  labels.clear();
-  labelWidths.clear();
-  reticles.length = 0;
-  sceneMount.querySelector("canvas")?.remove();
-  hidePreview();
-  setView("list");
-  if (!wasShowing) {
-    return;
-  }
-  try {
-    const last = Number(sessionStorage.getItem(LOST_RELOAD_KEY) ?? 0);
-    if (Date.now() - last < LOST_RELOAD_MS) {
-      return;
-    }
-    sessionStorage.setItem(LOST_RELOAD_KEY, String(Date.now()));
-  } catch {
-    // Without storage there is no way to tell a loop from a one-off.
-    return;
-  }
-  if (document.visibilityState === "visible") {
-    location.reload();
-  } else {
-    document.addEventListener("visibilitychange", () => location.reload(), { once: true });
+    console.warn("Using the 2D note map", error);
+    useFlatMap();
   }
 }
 
-function setView(next: View): void {
-  if (next === "3d" && !scene) {
-    next = "list";
+// ------------------------------------------------------- layout and input
+
+function setView(): void {
+  const target = requested ?? (narrowScreen.matches ? "list" : "split");
+  view = narrowScreen.matches && target === "split" ? "list" : target;
+  document.body.classList.remove("view-list", "view-split", "view-map");
+  document.body.classList.add("view-" + view);
+  timeline.hidden = view === "map";
+  for (const button of viewSwitch.querySelectorAll<HTMLButtonElement>("[data-view]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.view === view));
   }
-  // The page no longer waits for the scene.
-  root.classList.remove(WAITING_FOR_SCENE);
-  view = next;
-  // In 3D the timeline is only hidden from sight; keep keyboard focus out of it.
-  timeline.inert = view === "3d";
-  document.body.classList.toggle("view-3d", view === "3d");
-  document.body.classList.toggle("view-list", view === "list");
-  viewSwitch.textContent = view === "3d" ? "Show list" : "Show 3D";
-  scene?.set_paused(view !== "3d");
-  if (view === "3d") {
-    window.scrollTo(0, 0);
-    updateInsets();
-  } else if (rendered < listLength() && nearEndOfList()) {
-    void renderMore();
+  expand.setAttribute("aria-label", view === "map" ? "Return to split view" : "Expand map");
+  expand.querySelector("path")!.setAttribute("d", view === "map"
+    ? "M8 3v5H3m14 0h-5V3m0 14v-5h5M3 12h5v5" : "M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5");
+  showTopics(false);
+  showStatus();
+  updateRows();
+  if (view !== "list") {
+    void startMap();
+    const keep = selected >= 0 && (!matches || matches.includes(selected));
+    choose(keep ? selected : listLength() ? listNote(0) : -1, (keep && focused) || listLength() === 1);
   }
+  updateAnimation();
   rememberInAddress();
 }
 
-// ------------------------------------------------------------------ start
-
 function listen(): void {
   let timer = 0;
-  searchInput.addEventListener("input", () => {
-    window.clearTimeout(timer);
-    timer = window.setTimeout(() => {
-      query = searchInput.value.trim();
-      void applyFilters();
-    }, SEARCH_DELAY_MS);
-  });
-  searchInput.addEventListener("focus", () => void loadSearch().catch(() => undefined), { once: true });
-  searchForm.addEventListener("submit", (event) => {
-    event.preventDefault();
+  function search(): void {
     window.clearTimeout(timer);
     query = searchInput.value.trim();
+    expanded = false;
+    showTopics(false);
     void applyFilters();
+  }
+  searchInput.addEventListener("input", () => {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(search, SEARCH_DELAY_MS);
+  });
+  searchInput.addEventListener("focus", () => void loadSearch().catch(() => undefined), { once: true });
+  searchForm.addEventListener("submit", event => {
+    event.preventDefault();
+    search();
+    searchInput.blur();
   });
 
-  tagBar.addEventListener("click", (event) => {
+  topics.addEventListener("click", () => showTopics(tagBar.hidden));
+  tagBar.addEventListener("click", event => {
     const chip = (event.target as HTMLElement).closest<HTMLElement>("[data-tag]");
-    if (!chip) {
-      return;
-    }
+    if (!chip) return;
     event.preventDefault();
     const tag = Number(chip.dataset.tag);
     setTag(tag, !activeTags.has(tag));
-    void applyFilters();
+    search();
+    topics.focus({ preventScroll: true });
   });
-  tagBar.addEventListener("keydown", (event) => {
-    if (event.key === " " && (event.target as HTMLElement).matches("[data-tag]")) {
+  tagBar.addEventListener("keydown", event => {
+    if (event.key === " " && event.target instanceof HTMLAnchorElement) {
       event.preventDefault();
-      (event.target as HTMLElement).click();
+      event.target.click();
     }
   });
-
-  labelLayer.addEventListener("click", (event) => {
-    const label = (event.target as HTMLElement).closest<HTMLElement>("[data-note]");
-    if (label && scene) {
-      scene.select(Number(label.dataset.note));
+  clear.addEventListener("click", () => {
+    for (const tag of activeTags) setTag(tag, false);
+    searchInput.value = "";
+    search();
+    searchInput.focus();
+  });
+  viewSwitch.addEventListener("click", event => {
+    const button = (event.target as Element).closest<HTMLButtonElement>("[data-view]");
+    if (!button) return;
+    requested = button.dataset.view as View;
+    setView();
+  });
+  expand.addEventListener("click", () => {
+    requested = view === "map" ? "split" : "map";
+    setView();
+  });
+  listMore.addEventListener("click", () => {
+    if (retryAppend !== null) {
+      showStatus();
+      void renderList(retryAppend);
+    } else if (expanded && rendered < listLength()) {
+      void renderList(true);
+    } else {
+      expanded = !expanded;
+      updateRows();
+      if (expanded && rendered < Math.min(listLength(), manifest.chunk)) void renderList();
+      if (!expanded) {
+        if (view === "split" && listItems.querySelector(".is-current[hidden]")) choose(listNote(0));
+        listMore.scrollIntoView({ block: "nearest" });
+      }
     }
+    rememberInAddress();
   });
 
-  viewSwitch.addEventListener("click", () => {
-    setView(view === "3d" ? "list" : "3d");
+  function followRow(event: Event): void {
+    const row = (event.target as Element).closest<HTMLElement>(".note-item");
+    if (view === "split" && row && selected !== Number(row.dataset.id)) choose(Number(row.dataset.id));
+  }
+  // Rows can move under a stationary pointer when expanding the archive.
+  listItems.addEventListener("pointermove", event => {
+    if (event.pointerType === "mouse") followRow(event);
   });
-
-  listItems.addEventListener("click", (event) => {
-    const button = (event.target as HTMLElement).closest<HTMLElement>("[data-locate]");
-    if (button && scene) {
-      setView("3d");
-      // The button is now out of sight, so focus moves to the way back.
-      viewSwitch.focus();
-      scene.select(Number(button.dataset.locate));
-    }
+  listItems.addEventListener("focusin", followRow);
+  labelLayer.addEventListener("click", event => {
+    const id = (event.target as HTMLElement).closest<HTMLElement>("[data-note]")?.dataset.note;
+    if (id !== undefined) choose(Number(id), true);
   });
+  previous.addEventListener("click", () => moveSelection(-1));
+  next.addEventListener("click", () => moveSelection(1));
+  element("dismiss").addEventListener("click", () => choose(-1));
 
-  window.addEventListener("scroll", () => {
-    if (view === "list" && nearEndOfList()) {
-      void renderMore();
-    }
-  }, { passive: true });
-  window.addEventListener("resize", updateInsets);
-
-  window.addEventListener("keydown", (event) => {
-    const typing = event.target instanceof HTMLInputElement;
-    if (event.key === "/" && !typing) {
+  narrowScreen.addEventListener("change", setView);
+  window.addEventListener("keydown", event => {
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (view !== "list" && event.target instanceof Element &&
+        (mapPanel.contains(event.target) || viewSwitch.contains(event.target)) &&
+        (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      event.preventDefault();
+      moveSelection(event.key === "ArrowLeft" ? -1 : 1);
+    } else if (event.key === "/" && event.target !== searchInput) {
       event.preventDefault();
       searchInput.focus();
     } else if (event.key === "Escape") {
-      if (selected >= 0) {
-        closePreview();
-      } else if (typing) {
-        searchInput.blur();
-      }
+      if (!tagBar.hidden) { showTopics(false); topics.focus(); }
+      else if (event.target === searchInput) searchInput.blur();
+      else if (view !== "list") choose(-1);
     }
   });
-
-  window.addEventListener("notes:select", (event) => {
+  window.addEventListener("notes:select", event => {
     const id = (event as CustomEvent<number>).detail;
-    if (id >= 0) {
-      void openPreview(id);
-    } else if (selected >= 0) {
-      hidePreview();
-    }
+    if ((id === selected && focused) || (id < 0 && !focused) || (id >= 0 && matches && !matches.includes(id))) return;
+    choose(id, id >= 0, true);
   });
-
   reducedMotion.addEventListener("change", () => scene?.set_reduced_motion(reducedMotion.matches));
-
-  window.addEventListener("pageshow", (event) => {
-    if (event.persisted && scene) {
-      location.reload();
-    }
-  });
-  window.addEventListener("notes:lost", sceneLost);
+  window.addEventListener("notes:lost", useFlatMap);
+  document.addEventListener("visibilitychange", updateAnimation);
+  window.addEventListener("pageshow", updateAnimation);
+  new IntersectionObserver(entries => {
+    onscreen = entries[0]!.isIntersecting;
+    updateAnimation();
+  }).observe(sceneMount);
+  new ResizeObserver(drawFlat).observe(sceneMount);
 }
 
 async function start(): Promise<void> {
-  // The page opens on the scene. A script in the head has already hidden the
-  // list if this browser has WebGPU, so the list never flashes by first. The
-  // scene starts loading at once, alongside everything else.
-  const waiting = root.classList.contains(WAITING_FOR_SCENE);
-  timeline.inert = waiting;
-  const starting: Promise<SceneBindings | null> = hasWebGpu()
-    .then((supported) => (supported ? startScene() : null))
-    .catch((error) => {
-      console.error(error);
-      sceneMount.querySelector("canvas")?.remove();
-      return null;
-    });
-  const patience = new Promise<"late">((resolve) => window.setTimeout(() => resolve("late"), SCENE_PATIENCE_MS));
-
-  adoptPrerenderedList();
   manifest = await fetchJson<Manifest>("data/manifest.json");
-  // Only now: until the manifest is in, the search form and tag links work as
-  // plain links and a form, without this script.
-  listen();
-
-  const parameters = new URLSearchParams(location.search);
-  query = (parameters.get("q") ?? "").trim();
+  const params = new URLSearchParams(location.search);
+  query = manifest.search ? (params.get("q") ?? "").trim() : "";
+  searchInput.disabled = !manifest.search;
   searchInput.value = query;
-  for (const name of parameters.getAll("tag")) {
-    const tag = manifest.tags.findIndex((info) => info.name === name);
-    if (tag >= 0) {
-      setTag(tag, true);
-    }
+  for (const chip of tagBar.querySelectorAll<HTMLElement>("[data-tag]")) {
+    chip.setAttribute("role", "button");
+    chip.setAttribute("aria-pressed", "false");
   }
-  const wantsList = parameters.get("view") === "list";
-  const wantedNote = findNote(parameters.get("note") ?? "");
-  if (query || activeTags.size > 0) {
-    await applyFilters();
+  for (const name of params.getAll("tag")) {
+    const tag = manifest.tags.findIndex(info => info.name === name);
+    if (tag >= 0) setTag(tag, true);
   }
-
-  // A slow connection gets the list after a while; the scene can still arrive
-  // later, and then the switch to 3D appears.
-  const late = (await Promise.race([starting, patience])) === "late";
-  if (late) {
-    setView("list");
-  }
-  scene = await starting;
-  if (!scene) {
-    // No WebGPU, or the scene failed to start: the list is the site.
-    setView("list");
-    return;
-  }
-  if (matches) {
-    scene.set_matches(matches);
-  }
-  showStatus();
-  viewSwitch.hidden = false;
-  for (const button of listItems.querySelectorAll<HTMLElement>("[data-locate]")) {
-    button.hidden = false;
-  }
-  requestAnimationFrame(placeLabels);
-
-  // The scene is the default view, unless the address asks for the list, or
-  // the reader has been on the list while the scene was loading.
-  const located = await wantedNote;
-  if (!late && (located >= 0 || (waiting && !wantsList))) {
-    setView("3d");
-    if (located >= 0) {
-      scene.select(located);
-    }
-  } else {
-    setView("list");
-  }
+  const layout = params.get("view");
+  if (layout === "list" || layout === "map" || layout === "split") requested = layout;
+  if (layout === "3d") requested = "map";
+  const located = await findNote(params.get("note") ?? "");
+  if (located >= 0) requested = "map";
+  expanded = !!history.state?.expanded;
+  rendered = listItems.childElementCount;
+  const saved = history.state?.selected;
+  if (query || activeTags.size) await applyFilters();
+  selected = located >= 0 ? located : Number.isInteger(saved) && saved >= 0 && saved < manifest.count ? saved : -1;
+  focused = located >= 0;
+  viewSwitch.hidden = topics.hidden = false;
+  listen();
+  setView();
 }
 
-start().catch((error) => {
+start().catch(error => {
   console.error(error);
-  root.classList.remove(WAITING_FOR_SCENE);
-  timeline.inert = false;
+  searchStatus.textContent = "Search and map unavailable. Browse the notes below.";
 });

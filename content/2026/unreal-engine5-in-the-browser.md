@@ -18,7 +18,7 @@ This is where I see an opportunity for a hybrid approach: combining local execut
 The experience I want to build is as accessible as cloud gaming: open a link and start playing in your browser. By making better use of the hardware players already have, we could bring that experience to more people at a lower operating cost.
 
 <div class="video">
-<iframe width="560" height="315" src="https://www.youtube.com/embed/AyVYaKl-kJY" title="Unreal Engine 5.8.3 in Your Browser! | WebGPU + WebAssembly Demo" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen loading="lazy"></iframe>
+<iframe width="560" height="315" src="https://www.youtube.com/embed/AyVYaKl-kJY" title="Unreal Engine 5.8.3 in Your Browser! | WebGPU + WebAssembly Demo" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen loading="lazy"></iframe>
 </div>
 
 

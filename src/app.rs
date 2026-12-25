@@ -375,7 +375,7 @@ impl Notes {
     /// The lit note under a point given in surface pixels.
     fn pick(&self, context: &RenderContext, point: Vec2) -> Option<u32> {
         let view = self.view(context);
-        let smallest = 12.0 * Self::ratio(context);
+        let smallest = 22.0 * Self::ratio(context);
         let mut best: Option<(u32, f32)> = None;
         for (index, position) in self.scene.positions.iter().enumerate() {
             if !self.lit[index] {
@@ -442,7 +442,10 @@ impl Notes {
                 pinned.push(entry);
                 continue;
             }
-            if !self.filtering && projected.depth > self.orbit.distance * 1.05 {
+            if !self.filtering
+                && self.scene.positions.len() > limit
+                && projected.depth > self.orbit.distance * 1.05
+            {
                 continue;
             }
             let at = nearest.partition_point(|other| other.2 <= projected.depth);
@@ -515,6 +518,7 @@ impl Example for Notes {
 
     fn init(&mut self, context: &mut RenderContext) -> RenderResult<()> {
         bridge::mount_canvas(context);
+        bridge::size_canvas(context);
         self.srgb = context.surface_config.format.is_srgb();
         self.gpu = Some(Gpu::new(context));
         self.frame(context);
@@ -528,6 +532,7 @@ impl Example for Notes {
     }
 
     fn resize(&mut self, context: &mut RenderContext, _size: PhysicalSize<u32>) {
+        bridge::size_canvas(context);
         self.frame(context);
     }
 
