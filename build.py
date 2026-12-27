@@ -854,7 +854,7 @@ class Site:
         if not path:
             controls = render_template("views.html", {})
         elif og_type == "article":
-            controls = render_template("reader.html", {"base": self.base, "canonical": esc(canonical)})
+            controls = render_template("reader.html", {"base": self.base})
         else:
             controls = f'<a class="back" href="{self.base}">← Notes</a>'
         context = {
@@ -1053,7 +1053,6 @@ def build_notes(site: Site, notes: list[Note]) -> None:
             "footer_tags": "".join(site.tag_link(tag) for tag in note.tags),
             "author": esc(config["author"]),
             "origin": esc(site.origin),
-            "canonical": esc(site.url(f"{note.slug}/")),
             "year": note.date.year,
             "neighbours": ('        <nav class="note-neighbours" aria-label="Older and newer notes">\n          '
                            + "\n          ".join(neighbours) + "\n        </nav>\n") if neighbours else "",

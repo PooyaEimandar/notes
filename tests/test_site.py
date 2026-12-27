@@ -112,6 +112,17 @@ class PublishedSite(unittest.TestCase):
                         ids = {a.get("id") for tags in self.pages[address].tags.values() for a in tags}
                         self.assertIn(unquote(target.fragment), ids)
 
+    def test_reader_controls(self):
+        for url in self.articles:
+            with self.subTest(url=url):
+                tags = self.pages[url].tags
+                self.assertFalse(any("data-share" in b for b in tags["button"]))
+                sliders = [i for i in tags["input"] if i.get("id") == "text-size"]
+                self.assertEqual(len(sliders), 1)
+                self.assertEqual([sliders[0][key] for key in ("type", "min", "value", "max", "step")],
+                                 ["range", "16", "18", "20", "2"])
+                self.assertTrue(any(label.get("for") == "text-size" for label in tags["label"]))
+
     def test_article_dates_language_author_and_covers(self):
         for url in self.articles:
             with self.subTest(url=url):

@@ -22,11 +22,7 @@
             <a class="btn" href="{{ base }}?view=list">All notes</a>
             <a class="btn" href="{{ base }}?note={{ slug }}">Show on map</a>
           </div>
-          <div class="note-share">
-            <button class="btn" type="button" data-share="{{ canonical }}" data-title="{{ title }}" aria-live="polite"
-              hidden>Share</button>
-            <a class="btn" href="{{ base }}feed.xml">RSS</a>
-          </div>
+          <a class="btn" href="{{ base }}feed.xml">RSS</a>
         </div>
 {{ neighbours }}      </footer>
     </article>
