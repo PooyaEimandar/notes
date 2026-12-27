@@ -1,0 +1,101 @@
+.fl-play, .fl-compare {
+  color: var(--ink-muted, #9eb4bd);
+  font: 0.9rem/1.5 var(--sans, sans-serif);
+}
+.fl-play img { display: block; width: 100%; }
+.fl-play figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .65rem;
+  margin-top: .65rem;
+}
+.fl-play button {
+  color: var(--accent);
+  font: inherit;
+  white-space: nowrap;
+}
+.fl-compare {
+  --split: 50%;
+  color-scheme: dark;
+  background: #09151c;
+  border: 1px solid var(--line);
+  padding: .85rem;
+}
+.fl-compare [hidden], .fl-play [hidden] { display: none; }
+.fl-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  gap: .65rem;
+  margin-bottom: .9rem;
+}
+.fl-controls label { min-width: 0; font-weight: 600; }
+.fl-controls select {
+  display: block;
+  width: 100%;
+  cursor: pointer;
+  margin-top: .2rem;
+  padding: .55rem .25rem;
+  border: 1px solid #39515e;
+  border-radius: .25rem;
+  font: .9rem var(--sans, sans-serif);
+  color: var(--ink);
+  background: #10242d;
+}
+.fl-controls select:hover { border-color: var(--accent); }
+.fl-frame {
+  position: relative;
+  width: 100%;
+  margin: auto;
+  aspect-ratio: 16/9;
+  overflow: hidden;
+  background: #041015;
+}
+.fl-frame img, .fl-frame input {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border: none;
+}
+.fl-frame img + img { clip-path: inset(0 calc(100% - var(--split)) 0 0); }
+.fl-frame input { opacity: 0; cursor: ew-resize; touch-action: pan-y; }
+.fl-frame:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.fl-divider {
+  position: absolute;
+  height: 100%;
+  width: 2px;
+  left: var(--split);
+  transform: translateX(-50%);
+  background: #fff;
+  box-shadow: 0 0 .4rem #000b;
+}
+.fl-divider::after {
+  content: "‹  ›";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background: #061015db;
+  border: 2px solid;
+  border-radius: 50%;
+  color: #fff;
+  white-space: pre;
+  text-align: center;
+  font: bold 1.25rem/2rem sans-serif;
+  width: 2rem;
+}
+.fl-play button:hover { text-decoration: underline; }
+.fl-compare figcaption, .fl-status { text-align: center; margin-top: .45rem; }
+.fl-status { color: var(--accent); }
+.fl-status:empty { display: none; }
+@media (max-width: 750px) {
+  .fl-compare { padding: .55rem; }
+  .fl-controls select { font-size: 1rem; }
+  .fl-play figcaption { flex-wrap: wrap; }
+}
+@media (max-width: 620px) {
+  .fl-controls { grid-template-columns: 1fr; gap: .4rem; }
+}

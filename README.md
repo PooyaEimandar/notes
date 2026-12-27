@@ -35,8 +35,11 @@ The note, in Markdown.
 | `image_alt` | no     | What the cover shows, for readers who cannot see it.                 |
 
 Pictures live in `content/<year>/asset/` and are named relative to the note,
-for example `image: asset/dos.jpg`. A note with many pictures can also be a
-folder, `content/2026/my-note/index.md`, with the pictures next to it. To link to another note, link to its Markdown file, for
+for example `image: asset/dos.jpg`. For `content/2026/neu.md`, put inline
+images, scripts and styles in `content/2026/asset/neu/`. The build preserves
+relative links such as `asset/neu/gameplay.gif` on the published page.
+A note can also be a folder, `content/2026/my-note/index.md`, with the
+pictures next to it. To link to another note, link to its Markdown file, for
 example `[hello](../2026/hello.md)`. The two notes are then joined in the scene.
 
 ## Colours

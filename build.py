@@ -446,11 +446,13 @@ def load_notes(site: "Site", content_dir: Path, cache_dir: Path, include_drafts:
         if len(summary) > 220:
             summary = summary[:217].rsplit(" ", 1)[0] + "…"
 
+        # Keep the source-relative paths used in the article, including raw HTML.
+        asset_dir = path.parent if is_bundle else path.parent / "asset" / path.stem
         note = Note(
             source=source, slug=slug, title=title, date=date, tags=tags, summary=summary,
             lang=site.language(tags, str(meta.get("lang", "")).strip().lower(), f"{title} {body}"),
             body_html=str(rendered["html"]), words=int(rendered["words"]),  # type: ignore[arg-type]
-            asset_dir=path.parent if is_bundle else None,
+            asset_dir=asset_dir if asset_dir.is_dir() and not asset_dir.is_symlink() else None,
         )
         image = str(meta.get("image", "")).strip()
         if image:
@@ -1094,7 +1096,7 @@ def build_notes(site: Site, notes: list[Note]) -> None:
 
         if note.asset_dir is not None:
             for asset in note.asset_dir.rglob("*"):
-                relative = asset.relative_to(note.asset_dir)
+                relative = asset.relative_to((ROOT / note.source).parent)
                 if asset.is_symlink() or any(part.startswith(".") for part in relative.parts):
                     continue
                 if asset.is_file() and asset.suffix.lower() != ".md":
