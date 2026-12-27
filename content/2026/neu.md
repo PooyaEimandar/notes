@@ -1,7 +1,7 @@
 ---
 title: Neu - Neural rendering engine
 date: 2026-12-27
-tags: [graphics, webgpu, webgl2, metal, wasm]
+tags: [graphics, webgpu, webgl, metal, wasm]
 image: asset/neu/shots/webgpu-radiance-turbine.webp
 image_alt: Two fans beneath the Turbine sign and yellow arrows painted on the wet arena floor.
 summary: Neu is a neural rendering engine built around a shared C23 core. Frontline, its first game, shows how trained models can light the same arena on Metal, WebGPU, and WebGL2.

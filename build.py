@@ -55,7 +55,7 @@ COVER_WIDTHS = [480, 960, 1600]
 COVER_FORMATS = [("webp", "image/webp"), ("jpg", "image/jpeg")]
 COVER_SETTINGS = "v2 webp80 jpg82"
 SLUGS_PER_BUCKET = 256
-TAG_LABELS = {"webgpu": "WebGPU", "wasm": "Wasm", "cpp": "C++", "ai": "AI", "webrtc": "WebRTC",
+TAG_LABELS = {"webgpu": "WebGPU", "webgl": "WebGL", "wasm": "Wasm", "cpp": "C++", "ai": "AI", "webrtc": "WebRTC",
               "gpu": "GPU", "javascript": "JavaScript", "typescript": "TypeScript", "csharp": "C#"}
 
 
