@@ -9,7 +9,7 @@ summary: Neu is a neural rendering engine built around a shared C23 core. Frontl
 
 <link rel="stylesheet" href="asset/neu/compare.css">
 
-After implementing [ReSTIR global illumination](https://pooya.ai/webgpu/restirgi/) as part of [my WebGPU examples](my-webgpu-examples.md), I started Neu as a hobby project. I wanted to build a neural rendering engine that could use models trained offline to render scenes in real time on older GPUs. I was particularly interested in how far I could take that idea in a browser with only WebGL2.
+After implementing [ReSTIR global illumination](https://pooya.ai/webgpu/restirgi/) as part of [my WebGPU examples](my-webgpu-examples.md), I started [Neu](https://github.com/PooyaEimandar/neu/) as a hobby project. I wanted to build a neural rendering engine that could use models trained offline to render scenes in real time on older GPUs. I was particularly interested in how far I could take that idea in a browser with only WebGL2.
 
 ## A shared C23 core
 
@@ -93,5 +93,10 @@ In **Neural Radiance** mode, WebGL2 reads the same surface codes as WebGPU. A fr
 ## Next steps
 
 I plan to replay the same Frontline match on several older GPUs and measure how often frames exceed the 33.3 ms budget for 30 FPS. I’m also adding production-ready multiplayer support to Frontline so I can gather more gameplay data from live matches.
+
+## Try Frontline online
+- **[Play stable version](https://pooya.ai/neu)**
+- **[Play nightly version](https://pooya.ai/neu/nightly)**
+
 
 <script src="asset/neu/compare.js" defer></script>
