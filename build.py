@@ -370,8 +370,8 @@ def render_markdown(md, body: str, source: str, cache_dir: Path) -> dict[str, ob
 
 # --------------------------------------------------------------------- notes
 
-def git_revised(content_dir: Path) -> dict[str, dt.date]:
-    """The day each file was last revised, from one git call.
+def git_note_dates(content_dir: Path) -> tuple[dict[str, dt.datetime], dict[str, dt.date]]:
+    """Read first commit times and revision dates in one Git history walk.
 
     A file counts as revised only if a later commit changed it after the commit
     that added it. Publishing a note some days after the date written in it is
@@ -379,27 +379,29 @@ def git_revised(content_dir: Path) -> dict[str, dt.date]:
     """
     try:
         output = subprocess.run(
-            ["git", "-c", "core.quotePath=false", "log", "--format=%x00%cs", "--name-only", "--", str(content_dir)],
+            ["git", "-c", "core.quotePath=false", "log", "--topo-order", "--format=%x00%cI",
+             "--name-only", "--", str(content_dir)],
             cwd=ROOT, capture_output=True, text=True, check=True,
         ).stdout
     except (OSError, subprocess.CalledProcessError):
-        return {}
-    # git lists the newest commit first.
+        return {}, {}
+    # Git visits later changes before the commit that added each file.
     newest: dict[str, dt.date] = {}
-    oldest: dict[str, dt.date] = {}
-    current: dt.date | None = None
+    first_commit: dict[str, dt.datetime] = {}
+    current: dt.datetime | None = None
     for line in output.splitlines():
         if line.startswith("\0"):
-            current = dt.date.fromisoformat(line[1:].strip())
-        elif line.strip() and current is not None:
-            newest.setdefault(line.strip(), current)
-            oldest[line.strip()] = current
-    return {path: day for path, day in newest.items() if day > oldest[path]}
+            current = dt.datetime.fromisoformat(line[1:].strip())
+        elif line and current is not None:
+            newest.setdefault(line, current.date())
+            first_commit[line] = current
+    revised = {path: day for path, day in newest.items() if day > first_commit[path].date()}
+    return first_commit, revised
 
 
 def load_notes(site: "Site", content_dir: Path, cache_dir: Path, include_drafts: bool) -> list[Note]:
     md = make_markdown()
-    revised = git_revised(content_dir)
+    first_commit, revised = git_note_dates(content_dir)
     notes: list[Note] = []
     slugs: dict[str, str] = {}
 
@@ -472,8 +474,9 @@ def load_notes(site: "Site", content_dir: Path, cache_dir: Path, include_drafts:
             note.updated = revised[source]
         notes.append(note)
 
-    # Oldest first, so a note keeps its number when newer notes are added.
-    notes.sort(key=lambda n: (n.date, n.slug))
+    # Oldest first. Preview uncommitted notes as the newest on their publication day.
+    uncommitted = dt.datetime.max.replace(tzinfo=dt.timezone.utc)
+    notes.sort(key=lambda n: (n.date, first_commit.get(n.source, uncommitted), n.slug))
     for index, note in enumerate(notes):
         note.id = index
     return notes

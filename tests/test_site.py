@@ -168,6 +168,29 @@ class PublishedSite(unittest.TestCase):
 
 
 class Generator(unittest.TestCase):
+    def test_same_day_order_uses_first_commit_even_after_edits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            content = root / "content"
+            site = build.Site(CONFIG, root / "site", "test")
+            for slug, day in [("older", 26), ("pr3-call", 27), ("neu", 27), ("draft-preview", 27)]:
+                build.write(content / f"{slug}.md", f"---\ntitle: {slug}\ndate: 2026-12-{day}\n---\nBody")
+            with patch.object(build, "ROOT", root), patch("build.subprocess.run") as git:
+                git.return_value.stdout = (
+                    "\0" "2026-12-28T10:00:00+04:00\n\ncontent/pr3-call.md\ncontent/older.md\n"
+                    "\0" "2026-12-27T08:23:13+00:00\n\ncontent/neu.md\n"
+                    "\0" "2026-12-27T09:05:50+04:00\n\ncontent/pr3-call.md\n"
+                )
+                notes = build.load_notes(site, content, root / "cache", False)
+                self.assertEqual([n.slug for n in reversed(notes)], ["draft-preview", "neu", "pr3-call", "older"])
+                self.assertEqual(notes[1].updated, dt.date(2026, 12, 28))
+                self.assertIsNone(notes[0].updated)
+                self.assertIsNone(notes[2].updated)
+
+                git.side_effect = FileNotFoundError
+                notes = build.load_notes(site, content, root / "cache", False)
+                self.assertEqual([n.slug for n in notes], ["older", "draft-preview", "neu", "pr3-call"])
+
     def test_static_archive_and_tag_pages(self):
         with tempfile.TemporaryDirectory() as directory:
             site = build.Site({**CONFIG, "chunk_size": 2}, Path(directory), "test")
